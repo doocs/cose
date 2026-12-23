@@ -1,7 +1,7 @@
 {
   "name": "cose-monorepo",
   "private": true,
-  "packageManager": "pnpm@10.34.7",
+  "packageManager": "pnpm@10.34.10",
   "scripts": {
     "build": "pnpm -C apps/extension build",
     "build:firefox": "pnpm -C apps/extension build:firefox",
@@ -23,9 +23,9 @@
     "*.{js,ts,mjs,cjs,json,md,yml,yaml,html}": "prettier --write"
   },
   "devDependencies": {
-    "lint-staged": "^17.6.0",
-    "playwright-core": "1.65.0",
-    "prettier": "^3.9.10",
+    "lint-staged": "^17.7.1",
+    "playwright-core": "1.66.1",
+    "prettier": "^3.10.3",
     "simple-git-hooks": "^2.14.0",
     "typescript": "^5.9.3"
   }
