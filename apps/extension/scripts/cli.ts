@@ -80,6 +80,8 @@ const buildWithVite = async (options: BuildOptions) => {
 
   await viteBuild({
     root: rootDir,
+    // Firefox runs DOM work directly in its background document.
+    define: options.target === 'firefox' ? { 'chrome.offscreen': 'undefined' } : {},
     mode: options.release ? 'production' : 'development',
     build: {
       minify: options.release,
@@ -91,37 +93,9 @@ const buildWithVite = async (options: BuildOptions) => {
 const copyResources = async () => {
   console.log('Copying resources...')
 
-  interface CopyEntry {
-    from: string
-    to: string
-  }
-
-  const copyEntries: CopyEntry[] = [
-    {
-      from: path.join(rootDir, 'icons'),
-      to: path.join(rootDir, 'dist/icons'),
-    },
-    {
-      // Copy platform scripts from core package
-      from: path.resolve(rootDir, '../../packages/core/src/platforms'),
-      to: path.join(rootDir, 'dist/bundles/platforms'),
-    },
-  ]
-
-  for (const entry of copyEntries) {
-    try {
-      // Check if source exists
-      await fs.access(entry.from)
-      // Remove destination if exists
-      await fs.rm(entry.to, { recursive: true, force: true })
-      // Copy
-      await fs.cp(entry.from, entry.to, { recursive: true })
-      console.log(`  ✓ Copied ${path.basename(entry.from)}`)
-    } catch (error) {
-      // Source doesn't exist, skip
-      console.log(`  ⚠ Skipped ${path.basename(entry.from)} (not found)`)
-    }
-  }
+  const iconsDir = path.join(rootDir, 'dist/icons')
+  await fs.rm(iconsDir, { recursive: true, force: true })
+  await fs.cp(path.join(rootDir, 'icons'), iconsDir, { recursive: true })
 
   for (const name of [
     'popup.html',
@@ -171,7 +145,7 @@ const genManifest = async (options: BuildOptions) => {
         id: 'cose@doocs.org',
         strict_min_version: '140.0',
         data_collection_permissions: {
-          required: ['websiteContent', 'authenticationInfo'],
+          required: ['websiteContent', 'authenticationInfo', 'personallyIdentifyingInfo'],
         },
       },
     }

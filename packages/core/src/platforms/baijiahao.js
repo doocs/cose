@@ -12,7 +12,6 @@ const BaijiahaoPlat = {
 // 百家号内容填充函数
 async function fillBaijiahaoContent(content, waitFor, setInputValue) {
   const { title, body, markdown } = content
-  const contentToFill = markdown || body || ''
 
   // 1. 填充标题
   // 百家号标题输入框在 .client_components_titleInput 内的 contenteditable div
@@ -26,12 +25,15 @@ async function fillBaijiahaoContent(content, waitFor, setInputValue) {
   if (titleEditor) {
     titleEditor.focus()
     // 清空现有内容
-    titleEditor.innerHTML = ''
+    titleEditor.replaceChildren()
     // 使用 document.execCommand 插入文本
     document.execCommand('insertText', false, title)
     // 如果 execCommand 不生效，使用备用方案
     if (!titleEditor.textContent) {
-      titleEditor.innerHTML = `<p dir="auto">${title}</p>`
+      const paragraph = document.createElement('p')
+      paragraph.dir = 'auto'
+      paragraph.textContent = title
+      titleEditor.append(paragraph)
     }
     titleEditor.dispatchEvent(new Event('input', { bubbles: true }))
     titleEditor.dispatchEvent(new Event('change', { bubbles: true }))
@@ -43,19 +45,24 @@ async function fillBaijiahaoContent(content, waitFor, setInputValue) {
   // 2. 等待编辑器加载
   await new Promise(resolve => setTimeout(resolve, 1500))
 
-  // 3. 填充正文内容
+  const article = document.createElement('div')
+  if (!markdown && body && article.setHTML) {
+    article.setHTML(body)
+  } else {
+    for (const text of (markdown || body || '').split(/\r?\n\r?\n/)) {
+      const paragraph = document.createElement('p')
+      paragraph.innerText = text
+      article.append(paragraph)
+    }
+  }
+
   // 百家号使用 UEditor，内容在 iframe 中
   const iframe = document.querySelector('iframe')
   if (iframe && iframe.contentDocument) {
     const iframeBody = iframe.contentDocument.body
     if (iframeBody && iframeBody.contentEditable === 'true') {
       iframeBody.focus()
-      // 将 markdown 转换为简单的 HTML 段落
-      const htmlContent = contentToFill
-        .split('\n\n')
-        .map(p => `<p>${p.replace(/\n/g, '<br>')}</p>`)
-        .join('')
-      iframeBody.innerHTML = htmlContent
+      iframeBody.replaceChildren(...article.childNodes)
       iframeBody.dispatchEvent(new Event('input', { bubbles: true }))
       console.log('[COSE] 百家号 iframe 编辑器填充成功')
       return
@@ -66,11 +73,7 @@ async function fillBaijiahaoContent(content, waitFor, setInputValue) {
   if (window.UE_V2 && window.UE_V2.instants && window.UE_V2.instants.ueditorInstant0) {
     try {
       const editor = window.UE_V2.instants.ueditorInstant0
-      const htmlContent = contentToFill
-        .split('\n\n')
-        .map(p => `<p>${p.replace(/\n/g, '<br>')}</p>`)
-        .join('')
-      editor.setContent(htmlContent)
+      editor.setContent(article.innerHTML)
       console.log('[COSE] 百家号通过 UEditor API 填充成功')
       return
     } catch (e) {
@@ -82,7 +85,7 @@ async function fillBaijiahaoContent(content, waitFor, setInputValue) {
   const contentEditor = document.querySelector('[contenteditable="true"]:not([class*="title"])')
   if (contentEditor) {
     contentEditor.focus()
-    contentEditor.innerHTML = contentToFill.replace(/\n/g, '<br>')
+    contentEditor.replaceChildren(...article.childNodes)
     contentEditor.dispatchEvent(new Event('input', { bubbles: true }))
     console.log('[COSE] 百家号 contenteditable 降级填充成功')
   } else {

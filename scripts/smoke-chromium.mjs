@@ -36,29 +36,23 @@ try {
   })
   const page = await context.newPage()
   const origin = `http://127.0.0.1:${server.address().port}`
-  for (const url of [origin, origin.replace('127.0.0.1', 'localhost')]) {
+  for (const url of [origin, origin.replace('127.0.0.1', 'localhost'), `${origin}/legacy/`]) {
     await page.goto(url)
-    const ordinary = await page.evaluate(async () => {
-      let answered = false
-      window.addEventListener('message', event => {
-        if (event.data?.source === 'cose-extension' && event.data.requestId === 'ordinary-page')
-          answered = true
-      })
-      window.postMessage(
-        { source: 'cose-page', type: 'SYNC_TO_PLATFORM', requestId: 'ordinary-page' },
-        location.origin
-      )
-      await new Promise(resolve => setTimeout(resolve, 500))
-      return {
-        api: typeof window.$cose,
-        loaded: performance
-          .getEntriesByType('resource')
-          .some(({ name }) => name.endsWith('/bundles/inject.js')),
-        answered,
-      }
-    })
-    assert.deepEqual(ordinary, { api: 'undefined', loaded: false, answered: false })
+    await assertUntrusted(page)
   }
+  await page.goto(`${origin}/self-hosted/editor/`)
+  await page.locator('#app #preview #output').waitFor({ state: 'attached' })
+  await assertUntrusted(page)
+
+  // This host needs the account cache script, but must not acquire editor capabilities.
+  await context.route('https://*.huaweicloud.com/**', route =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<div id="editor"></div><div id="preview"></div>',
+    })
+  )
+  await page.goto('https://smoke.huaweicloud.com/')
+  await assertUntrusted(page)
 
   const officialEditor = 'https://md.doocs.org/'
   await page.route(officialEditor, route =>
@@ -69,12 +63,6 @@ try {
   )
   await page.goto(officialEditor)
   await page.waitForFunction(() => typeof window.$cose?.getPlatforms === 'function')
-  await page.goto(`${origin}/legacy/`)
-  await page.waitForFunction(() => typeof window.$cose?.getPlatforms === 'function')
-  await page.goto(`${origin}/self-hosted/editor/`)
-  await page.waitForFunction(() => typeof window.$cose?.getPlatforms === 'function', null, {
-    timeout: 15000,
-  })
   const platforms = await page.evaluate(() => window.$cose.getPlatforms())
   assert.ok(
     platforms.some(p => p.uid === 'wechat'),
@@ -101,14 +89,46 @@ try {
     reply.result?.platforms?.some(p => p.id === 'wechat'),
     'The worker must expose WeChat'
   )
-  console.log(
-    'COSE loads on official and self-hosted editors and leaves ordinary pages without a bridge'
-  )
+  console.log('COSE opens the bridge on official MD and rejects lookalike pages')
+  await checkRichText(context, page)
 
+  // Use a pre-granted platform host so the popup can exercise real origin grants
+  // and dynamic script registration without a native browser permission prompt.
+  await context.route(/^https:\/\/smoke\.csdn\.net(:8443)?\//, route =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<div id="app"><div id="editor"></div><div id="preview"><div id="output"></div></div></div>',
+    })
+  )
+  await page.goto('https://smoke.csdn.net/editor/')
+  await assertUntrusted(page)
+  await setEditorAccess(page, true)
+  await page.reload()
+  await page.waitForFunction(() => typeof window.$cose?.getPlatforms === 'function')
   assert.ok(platforms.some(p => p.uid === 'devto'))
   assert.ok(reply.result.platforms.some(p => p.id === 'devto'))
+  // A connection frame cannot rely on document.referrer (empty in Firefox).
+  const setup = await page.evaluate(() => {
+    const url = window.$cose.getDevtoSetupUrl()
+    const frame = document.createElement('iframe')
+    frame.referrerPolicy = 'no-referrer'
+    frame.src = url
+    document.body.append(frame)
+    return url
+  })
+  const connect = page.frameLocator('iframe').locator('#devtoConnect')
+  await connect.waitFor({ state: 'visible' })
+  await page.waitForFunction(() =>
+    document.querySelector('iframe')?.src.startsWith('chrome-extension:')
+  )
+  assert.ok(setup.endsWith('/devto-connect.html'))
   await checkDevto(context, page)
-  console.log('DEV.to creates drafts through COSE only from an authorized editor')
+  await setEditorAccess(page, false)
+  await connect.waitFor({ state: 'hidden' })
+  await assertUntrusted(page, { revoked: true })
+  await page.reload()
+  await assertUntrusted(page)
+  console.log('Self-hosted access is origin-specific and revocation stops the active bridge')
 
   const first = 'https://example.com/first.png'
   const second = 'https://example.com/second.png'
@@ -135,6 +155,148 @@ try {
 } finally {
   await context?.close()
   server.close()
+}
+
+async function assertUntrusted(page, { revoked = false } = {}) {
+  const state = await page.evaluate(async () => {
+    let answered = false
+    function receive(event) {
+      if (event.data?.source !== 'cose-extension') return
+      if (event.data.requestId === 'untrusted-page' || event.data.type === 'PLATFORM_STATUS_UPDATE')
+        answered = true
+    }
+    window.addEventListener('message', receive)
+    for (const type of [
+      'CHECK_PLATFORM_STATUS',
+      'CHECK_PLATFORM_STATUS_PROGRESSIVE',
+      'SYNC_TO_PLATFORM',
+    ]) {
+      window.postMessage(
+        {
+          source: 'cose-page',
+          type,
+          requestId: 'untrusted-page',
+          payload: { platforms: [{ id: 'devto' }], platformId: 'devto', content: {} },
+        },
+        location.origin
+      )
+    }
+    await new Promise(resolve => setTimeout(resolve, 500))
+    window.removeEventListener('message', receive)
+    return {
+      api: typeof window.$cose,
+      loaded: performance
+        .getEntriesByType('resource')
+        .some(({ name }) => name.endsWith('/bundles/inject.js')),
+      answered,
+    }
+  })
+  assert.equal(state.answered, false, `Unexpected reply to ${page.url()}`)
+  // Revocation disables messaging even if a page keeps a reference to the old API.
+  if (!revoked) {
+    assert.equal(state.api, 'undefined')
+    assert.equal(state.loaded, false)
+  }
+}
+
+async function setEditorAccess(page, allow) {
+  const context = page.context()
+  const worker = context.serviceWorkers()[0]
+  const origin = new URL(page.url()).origin
+  const popup = await context.newPage()
+  await page.bringToFront()
+  await popup.goto(new URL('/popup.html', worker.url()).href)
+  await popup.locator('#editor-access').evaluate(details => {
+    details.open = true
+  })
+  const revoke = popup.locator(`#trusted-editors button[data-origin="${origin}"]`)
+  if (allow) {
+    await popup.locator('#editor-origin').filter({ hasText: origin }).waitFor()
+    await popup.locator('#authorize-editor').click()
+    await revoke.waitFor()
+    await page.waitForFunction(() => typeof window.$cose?.addTask === 'function')
+  } else {
+    await revoke.click()
+    await revoke.waitFor({ state: 'detached' })
+  }
+  await popup.close()
+}
+
+function syncPost(page, uid, post) {
+  return page.evaluate(
+    ({ uid, post }) =>
+      new Promise(resolve => {
+        let account
+        window.$cose.addTask(
+          { post, accounts: [{ uid, checked: true }] },
+          status => {
+            account = status.accounts[0]
+          },
+          () => resolve(account)
+        )
+      }),
+    { uid, post }
+  )
+}
+
+async function checkRichText(context, page) {
+  await context.route('https://card.weibo.com/**', route =>
+    route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: '<textarea placeholder="标题"></textarea><div class="ProseMirror" contenteditable="true"></div>',
+    })
+  )
+  const post = {
+    title: 'Title <b>as text</b>',
+    content:
+      '<p><strong onclick="void(0)">Formatted</strong><a href="javascript:void(0)">link</a></p>',
+  }
+  // A tab opened by the worker may navigate before Playwright attaches.
+  // Start with a routed tab so no draft can reach the real service.
+  const draft = await context.newPage()
+  await draft.goto('https://card.weibo.com/article/v5/editor#/draft')
+  await page.bringToFront()
+  const worker = context.serviceWorkers()[0]
+  await worker.evaluate(async url => {
+    const tab = (await chrome.tabs.query({})).find(tab => tab.url === url)
+    if (!tab) throw new Error('Missing fixture tab')
+    globalThis.createTab = chrome.tabs.create
+    chrome.tabs.create = async options => {
+      if (options.url !== url) throw new Error('Unexpected destination')
+      return tab
+    }
+  }, draft.url())
+  try {
+    const result = await syncPost(page, 'weibo', post)
+    assert.equal(result.status, 'done', result.error)
+  } finally {
+    await worker.evaluate(() => {
+      chrome.tabs.create = globalThis.createTab
+      delete globalThis.createTab
+    })
+  }
+  assert.equal(await draft.locator('textarea').inputValue(), post.title)
+  const article = draft.locator('.ProseMirror')
+  assert.equal(await article.locator('p strong').textContent(), 'Formatted')
+  assert.equal(await article.locator('[onclick], [href^="javascript:"]').count(), 0)
+  const sanitized = await worker.evaluate(() =>
+    chrome.runtime.sendMessage({
+      type: 'OFFSCREEN_SANITIZE_ARTICLE',
+      payload: {
+        body: '<p style="color: teal">Text<img src="https://example.org/photo.jpg" onerror="bad()"></p><script>bad()</script><style>body{display:none}</style><iframe srcdoc="other"></iframe>',
+        wechatHtml:
+          '<mjx-container jax="SVG"><svg viewBox="0 0 16 16"><defs><path id="glyph" d="M0,0 L0,1"/></defs><use href="#glyph"/><use href="https://example.org/other.svg#g"/></svg></mjx-container><p style="background:url(https://example.org/pixel)">Safe text</p>',
+      },
+    })
+  )
+  assert.match(sanitized.body, /color: teal/)
+  assert.match(sanitized.body, /photo\.jpg/)
+  assert.doesNotMatch(sanitized.body, /onerror|<script|<style|<iframe|srcdoc/i)
+  assert.match(sanitized.wechatHtml, /<mjx-container jax="SVG">/)
+  assert.match(sanitized.wechatHtml, /<use href="#glyph"/)
+  assert.doesNotMatch(sanitized.wechatHtml, /other\.svg|pixel/)
+  await draft.close()
+  console.log('COSE preserves article formatting and strips unsafe markup in the Weibo editor')
 }
 
 async function checkZhihu(context) {
@@ -269,13 +431,15 @@ async function checkDevto(context, page) {
   const sendStatus = p =>
     p.evaluate(
       () =>
-        new Promise(resolve => {
+        new Promise((resolve, reject) => {
           const requestId = 'devto-status-smoke'
+          const timeout = setTimeout(() => reject(new Error('No DEV.to status response')), 10000)
           window.addEventListener('message', function receive(event) {
             if (event.data?.source !== 'cose-extension' || event.data.requestId !== requestId)
               return
             window.removeEventListener('message', receive)
-            resolve(event.data.result.status.devto)
+            clearTimeout(timeout)
+            resolve(event.data.result?.status?.devto)
           })
           window.postMessage(
             {
@@ -289,28 +453,16 @@ async function checkDevto(context, page) {
         })
     )
   const sync = p =>
-    p.evaluate(
-      () =>
-        new Promise(resolve => {
-          let account
-          const post = {
-            title: 'Selected title',
-            markdown:
-              '---\npublished: true\ntitle: Ignore me\n---\n\n# Hello\n\n![Image](https://example.com/a.png)',
-          }
-          window.$cose.addTask(
-            { post, accounts: [{ uid: 'devto', checked: true }] },
-            status => {
-              account = status.accounts[0]
-            },
-            () => resolve(account)
-          )
-        })
-    )
+    syncPost(p, 'devto', {
+      title: 'Selected title',
+      markdown:
+        '---\npublished: true\ntitle: Ignore me\n---\n\n# Hello\n\n![Image](https://example.com/a.png)',
+    })
 
   const unrelated = await context.newPage()
-  await unrelated.goto(page.url().replace('127.0.0.1', 'localhost'))
-  await unrelated.waitForFunction(() => typeof window.$cose?.addTask === 'function')
+  await unrelated.goto('https://smoke.csdn.net:8443/editor/')
+  await assertUntrusted(unrelated)
+  await setEditorAccess(unrelated, true)
   assert.deepEqual(await sendStatus(unrelated), { loggedIn: false })
   assert.equal((await sync(unrelated)).status, 'failed')
   assert.equal(await worker.evaluate(() => globalThis.devtoCalls.length), 0)
@@ -350,4 +502,42 @@ async function checkDevto(context, page) {
   assert.equal(failed.status, 'failed')
   assert.match(failed.error, /422/)
   assert.equal(await worker.evaluate(() => globalThis.devtoCalls.length), 3)
+
+  const progress = await page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('Missing progressive status')), 10000)
+        const updates = []
+        function receive({ data }) {
+          if (data?.source !== 'cose-extension') return
+          if (data.type === 'PLATFORM_STATUS_UPDATE') updates.push(data)
+          if (data.type === 'PLATFORM_STATUS_COMPLETE') {
+            clearTimeout(timeout)
+            window.removeEventListener('message', receive)
+            resolve(updates)
+          }
+        }
+        window.addEventListener('message', receive)
+        window.postMessage(
+          {
+            type: 'CHECK_PLATFORM_STATUS_PROGRESSIVE',
+            source: 'cose-page',
+            requestId: 'status',
+            payload: {
+              platforms: [{ id: 'devto', title: 'Untrusted metadata' }, { id: 'unknown' }],
+            },
+          },
+          location.origin
+        )
+      })
+  )
+  assert.equal(progress.length, 1)
+  assert.equal(progress[0].platform.id, 'devto')
+  assert.notEqual(progress[0].platform.title, 'Untrusted metadata')
+  assert.deepEqual(progress[0].result, { loggedIn: true, username: 'tester' })
+  assert.ok(!JSON.stringify(progress).includes(apiKey))
+  assert.equal(progress[0].channel, undefined)
+  console.log(
+    'DEV.to checks, progressive account updates and draft sync stay scoped to the authorized origin'
+  )
 }

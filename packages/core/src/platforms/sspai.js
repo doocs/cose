@@ -50,7 +50,8 @@ async function fillSspaiContent(content, waitFor, setInputValue) {
 
   if (editor) {
     editor.focus()
-    editor.innerHTML = contentToFill.replace(/\n/g, '<br>')
+    if (!markdown && body && editor.setHTML) editor.setHTML(body)
+    else editor.innerText = contentToFill
     editor.dispatchEvent(new Event('input', { bubbles: true }))
     console.log('[COSE] 少数派编辑器填充成功')
   } else {

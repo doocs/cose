@@ -1,9 +1,8 @@
 import { connectHalo, haloConnectionKey, haloSite } from '@cose/core/src/platforms/halo.js'
-import { editorOrigin } from '@cose/core/src/platforms/devto.js'
 import { wordPressPermission } from '@cose/core/src/platforms/wordpress.js'
+import { connectionFrame } from './connection-frame.js'
 
 const params = new URLSearchParams(location.search)
-let origin
 let storageKey
 const locale = params.get('lang') || 'en'
 const t = (en, zh, tw, ja) => {
@@ -55,13 +54,11 @@ function setBusy(busy) {
 
 const form = element('connection')
 
-function notifyParent() {
-  window.parent.postMessage({ type: 'cose-halo-connection-changed' }, origin)
-}
+const frame = connectionFrame(form, 'halo')
 
 form.addEventListener('submit', async event => {
   event.preventDefault()
-  if (!origin || connect.disabled || !password.value.trim()) return
+  if (!frame.origin || connect.disabled || !password.value.trim()) return
   let address
   try {
     address = haloSite(site.value)
@@ -81,7 +78,13 @@ form.addEventListener('submit', async event => {
     const permission = wordPressPermission(address)
     const granted = chrome.permissions
       ? await chrome.permissions.request(permission)
-      : (await chrome.runtime.sendMessage({ type: 'CHECK_HALO_HOST', site: address }))?.granted
+      : (
+          await chrome.runtime.sendMessage({
+            type: 'CHECK_HALO_HOST',
+            site: address,
+            editorOrigin: frame.origin,
+          })
+        )?.granted
     if (!granted) {
       status.textContent = chrome.permissions
         ? t(
@@ -98,11 +101,14 @@ form.addEventListener('submit', async event => {
           )
       return
     }
+    if (!(await frame.checkAccess())) return
     password.value = ''
     const connection = await connectHalo(address, secret)
+    if (!(await frame.checkAccess())) return
     await chrome.storage.local.set({ [storageKey]: connection })
+    if (!frame.origin) return
     showConnection(connection)
-    notifyParent()
+    frame.notifyParent()
   } catch {
     status.textContent = t(
       'Connection failed. Check the installation URL, personal access token and Contributor permissions.',
@@ -111,18 +117,20 @@ form.addEventListener('submit', async event => {
       '接続できませんでした。URL、個人アクセストークン、投稿者権限を確認してください。'
     )
   } finally {
-    setBusy(false)
+    setBusy(!frame.origin)
   }
 })
 
 disconnect.addEventListener('click', async () => {
-  if (!origin || disconnect.disabled) return
+  if (!frame.origin || disconnect.hidden || disconnect.disabled) return
   setBusy(true)
   try {
+    if (!(await frame.checkAccess())) return
     await chrome.storage.local.remove(storageKey)
     password.value = ''
+    if (!frame.origin) return
     showConnection(null)
-    notifyParent()
+    frame.notifyParent()
   } catch {
     status.textContent = t(
       'Could not disconnect.',
@@ -131,41 +139,28 @@ disconnect.addEventListener('click', async () => {
       '接続を解除できませんでした。'
     )
   } finally {
-    setBusy(false)
+    setBusy(!frame.origin)
   }
 })
 
-function initialize(event) {
-  if (
-    window.parent === window ||
-    window.parent !== window.top ||
-    event.source !== window.parent ||
-    event.data?.type !== 'cose-halo-initialize'
-  )
-    return
-  const parentOrigin = editorOrigin(event.origin)
-  if (!parentOrigin) return
+async function initialize(event) {
+  if (event.source !== window.parent || event.data?.type !== 'cose-halo-initialize') return
   window.removeEventListener('message', initialize)
-  origin = parentOrigin
-  storageKey = haloConnectionKey(origin)
-  new ResizeObserver(() => {
-    const height = Math.ceil(form.getBoundingClientRect().height)
-    window.parent.postMessage({ type: 'cose-halo-form-height', height }, origin)
-  }).observe(form)
-  chrome.storage.local.get(storageKey).then(
-    ({ [storageKey]: connection }) => {
-      showConnection(connection)
-      setBusy(false)
-    },
-    () => {
-      status.textContent = t(
-        'Could not load the connection.',
-        '无法读取连接。',
-        '無法讀取連線。',
-        '接続設定を読み込めませんでした。'
-      )
-    }
-  )
+  try {
+    if (!(await frame.authorize(event.origin))) return
+    storageKey = haloConnectionKey(frame.origin)
+    const { [storageKey]: connection } = await chrome.storage.local.get(storageKey)
+    if (!frame.origin) return
+    showConnection(connection)
+    setBusy(false)
+  } catch {
+    status.textContent = t(
+      'Could not load the connection.',
+      '无法读取连接。',
+      '無法讀取連線。',
+      '接続設定を読み込めませんでした。'
+    )
+  }
 }
 
 window.addEventListener('message', initialize)

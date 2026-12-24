@@ -17,15 +17,51 @@ _**C**reate **O**nce **S**ync **E**verywhere_
 
 > 本插件在浏览器中运行，不向 COSE 服务发送用户信息。**如需添加更多平台或改善同步准确度，欢迎提 [Issue](https://github.com/doocs/cose/issues) 或 [PR](https://github.com/doocs/cose/pulls)**。
 
+## Firefox release build (Mozilla reviewers)
+
+From the root of the extracted source archive, use [Node.js 22.23.5](https://nodejs.org/en/download)
+and the pnpm version pinned in `package.json` (install it with
+`npm install --global pnpm@10.34.7`). The release CI runs on Ubuntu Linux.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run build:firefox:release
+```
+
+The unpacked Firefox submission is in `apps/extension/dist/`. Its manifest declares
+`background.scripts` and the Gecko ID `cose@doocs.org`. The default build targets Chromium.
+
+### Security checks for reviewers
+
+- The editor bridge uses the top-level sender URL and frame, verified in
+  `apps/extension/src/editor-trust.js` and `background.js`. Only
+  `https://md.doocs.org` is trusted by default. To test a self-hosted editor,
+  open the popup on that site, choose **Authorize a self-hosted editor**, then
+  **Allow this site**. **Revoke** also stops access in an already open editor.
+- `prepareArticle` checks HTML from the editor, clipboard and MCP before
+  dispatch. `apps/extension/src/article-html.js` uses the pinned DOMPurify
+  dependency. Its own detached parsing fallback appears in the separate
+  `bundles/chunks/dompurify.js` file. Firefox sanitizes in the background
+  document and Chromium uses an offscreen document.
+- The editor receives login status, account names, avatars and profile links
+  to display publishing accounts. See [PRIVACY.md](PRIVACY.md) and the
+  Firefox manifest's `data_collection_permissions` declaration.
+
 ## 使用方法
 
 > 点击观看视频：[![Bilibili](https://img.shields.io/badge/Video-Bilibili-00A1D6?logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV1ZxqnB1E2C/) [![YouTube](https://img.shields.io/badge/Video-YouTube-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=KTskiA8Xaj4)
 
-1. 先点击安装扩展 [![Chrome Web Store](https://img.shields.io/badge/Install-Chrome%20Web%20Store-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/ilhikcdphhpjofhlnbojifbihhfmmhfk) 然后打开 [md.doocs.org](https://md.doocs.org) 或本地开发环境
+1. 先点击安装扩展 [![Chrome Web Store](https://img.shields.io/badge/Install-Chrome%20Web%20Store-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/ilhikcdphhpjofhlnbojifbihhfmmhfk) 然后打开 [md.doocs.org](https://md.doocs.org) 或已授权的自托管编辑器
 2. 编辑 Markdown 内容
 3. 点击顶部的 **发布** 按钮
 4. 在弹出的对话框中选择要同步的平台
 5. 点击 **确定** 开始同步
+
+### 授权自托管编辑器
+
+COSE 默认允许官方编辑器 `https://md.doocs.org` 连接。使用自托管编辑器时，在编辑器标签页点击 COSE 图标，展开「授权自托管编辑器」，核对网址后点击「授权此站点」。支持 HTTPS 站点和本机的 `http://localhost`、`http://127.0.0.1`。
+
+授权适用于协议、主机和端口相同的所有页面。这些页面可以查询各平台的登录状态、昵称和头像，并请求同步文章。请只授权你信任的站点。要停止访问，在同一面板中点击该网址旁的「撤销」。
 
 ## 特性
 

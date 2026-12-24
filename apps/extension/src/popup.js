@@ -4,6 +4,7 @@ import { wordPressPendingKey, wordPressPermission } from '@cose/core/src/platfor
 import { logoutConfirmation, logoutMessages } from './logout-messages.js'
 import { showMcpSettings } from './mcp-popup.js'
 import { clearSspaiStorage } from './sspai-storage.js'
+import { showEditorAccess } from './editor-access.js'
 
 if (chrome.runtime.getManifest().permissions.includes('alarms')) {
   showMcpSettings().catch(console.error)
@@ -59,6 +60,7 @@ const clearSessionButton = document.getElementById('clearSession')
 const clearSessionStatus = document.getElementById('clearSessionStatus')
 
 const locale = new URLSearchParams(location.search).get('lang') || chrome.i18n.getUILanguage()
+showEditorAccess(locale)
 const messages = logoutMessages(locale)
 document.getElementById('sessionSummary').textContent = messages.summary
 document.getElementById('sessionHelp').textContent = messages.help

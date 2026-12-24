@@ -35,10 +35,19 @@ async function fillZhihuContent(title, markdown, body) {
     return false
   }
 
-  // 用源文章的渲染结果识别图片，包括 Markdown 引用式图片。
-  const source = document.createElement('template')
-  source.innerHTML = body || ''
-  const expectedImages = source.content.querySelectorAll('img[src]').length
+  function parseArticle(html) {
+    // A bare HTML document can fetch images. Keep even server-returned drafts
+    // inside an inert template and never attach the parsed nodes to the page.
+    const fragment = html.replace(/<(?=\/template[\s/>])/gi, '&lt;')
+    const parsed = new DOMParser().parseFromString(
+      '<template>' + fragment + '</template>',
+      'text/html'
+    )
+    return parsed.querySelector('template').content
+  }
+
+  const source = parseArticle(body || '')
+  const expectedImages = source.querySelectorAll('img[src]').length
   const hasSourceImages =
     expectedImages > 0 || (!body && /!\[[^\]]*\](?:\(|\[)|<img\b/i.test(markdown || ''))
 
@@ -58,7 +67,7 @@ async function fillZhihuContent(title, markdown, body) {
   await sleep(500)
 
   if (!markdown?.trim()) {
-    if (source.content.textContent.trim() || hasSourceImages) {
+    if (source.textContent.trim() || hasSourceImages) {
       return { success: false, error: '缺少 Markdown 原文，无法导入知乎正文' }
     }
     return { success: true, hasImages: false }
@@ -132,9 +141,8 @@ async function fillZhihuContent(title, markdown, body) {
         if (response.ok) {
           const draft = await response.json()
           if (typeof draft.content === 'string' && (!title || draft.title === title)) {
-            const saved = document.createElement('template')
-            saved.innerHTML = draft.content
-            savedImages = Array.from(saved.content.querySelectorAll('img[src]')).filter(image => {
+            const saved = parseArticle(draft.content)
+            savedImages = Array.from(saved.querySelectorAll('img[src]')).filter(image => {
               const url = URL.parse(image.getAttribute('src'))
               return (
                 url?.protocol === 'https:' &&

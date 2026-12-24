@@ -1,14 +1,22 @@
 # Privacy Policy for COSE - 多平台文章同步
 
-**Last Updated: December 13, 2025**
+**Last Updated: December 18, 2026**
 
 ## Overview
 
-COSE (Create Once, Sync Everywhere) is a browser extension that helps users sync articles from the md.doocs.org Markdown editor to multiple publishing platforms. We are committed to protecting your privacy.
+COSE (Create Once, Sync Everywhere) syncs articles from a Markdown editor to the publishing platforms you choose. You can use the official editor or authorize a self-hosted editor.
 
 ## Data Collection
 
 COSE runs in your browser and has no COSE-operated collection server, analytics, or tracking. It communicates directly with the publishing platforms to check login status and sync articles.
+
+## Editor access
+
+COSE shares sign-in status, account names, avatars and available profile links with the editor so you can identify the account that will receive each draft. Some platform account details are cached in local extension storage to make login checks faster.
+
+COSE enables this connection by default for `https://md.doocs.org`. You can grant access to a self-hosted editor in the extension popup under **Authorize a self-hosted editor**. Each grant is stored locally and covers every top-level page with the same scheme, host and port. These pages can request account details and article sync. Select **Revoke** next to the site to stop future access. Revocation disables the editor bridge. It does not erase information the site already received or remove browser host permissions that other features, such as WordPress or Halo, may still use.
+
+When you install COSE, Firefox lists three data categories. Website content includes article text and images. Authentication information includes platform sessions and credentials. Personally identifying information includes account names and avatars.
 
 ## Data Usage
 
@@ -18,15 +26,15 @@ COSE runs in your browser and has no COSE-operated collection server, analytics,
 
 ## Permissions Explained
 
-| Permission       | Purpose                                                      |
-| ---------------- | ------------------------------------------------------------ |
-| `tabGroups`      | Organize sync tabs into groups                               |
-| `activeTab`      | Temporarily access the current tab when you initiate a sync  |
-| `scripting`      | Fill article content into platform editors                   |
-| `cookies`        | Check platform login status                                  |
-| `debugger`       | Simulate paste events for WeChat editor                      |
-| `clipboardRead`  | Read formatted content (HTML) from the clipboard for syncing |
-| `clipboardWrite` | Write content to the clipboard when needed for syncing       |
+| Permission      | Purpose                                                      |
+| --------------- | ------------------------------------------------------------ |
+| `tabGroups`     | Organize sync tabs into groups                               |
+| `activeTab`     | Identify the editor tab when you open the extension popup    |
+| `scripting`     | Connect authorized editors and fill article drafts           |
+| `cookies`       | Check platform login status and sign out on request          |
+| `debugger`      | Simulate paste events for WeChat editor                      |
+| `clipboardRead` | Read formatted content (HTML) from the clipboard for syncing |
+| `storage`       | Store editor grants, account details and connection settings |
 
 ## Third-Party Services
 

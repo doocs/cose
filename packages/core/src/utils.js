@@ -44,7 +44,8 @@ function injectCommonUtils() {
       el.dispatchEvent(new Event('input', { bubbles: true }))
       el.dispatchEvent(new Event('change', { bubbles: true }))
     } else if (el.contentEditable === 'true') {
-      el.innerHTML = value.replace(/\n/g, '<br>')
+      // innerText preserves line breaks without interpreting the value as markup.
+      el.innerText = value
       el.dispatchEvent(new Event('input', { bubbles: true }))
     }
   }

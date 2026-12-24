@@ -1,13 +1,12 @@
-import { editorOrigin } from '@cose/core/src/platforms/devto.js'
 import {
   connectWordPress,
   wordPressConnectionKey,
   wordPressPermission,
   wordPressSite,
 } from '@cose/core/src/platforms/wordpress.js'
+import { connectionFrame } from './connection-frame.js'
 
 const params = new URLSearchParams(location.search)
-let origin
 let storageKey
 const locale = params.get('lang') || 'en'
 const t = (en, zh, tw, ja) => {
@@ -66,13 +65,11 @@ function setBusy(busy) {
 
 const form = element('connection')
 
-function notifyParent() {
-  window.parent.postMessage({ type: 'cose-wordpress-connection-changed' }, origin)
-}
+const frame = connectionFrame(form, 'wordpress')
 
 form.addEventListener('submit', async event => {
   event.preventDefault()
-  if (!origin || connect.disabled || !username.value.trim() || !password.value.trim()) return
+  if (!frame.origin || connect.disabled || !username.value.trim() || !password.value.trim()) return
   let address
   try {
     address = wordPressSite(site.value)
@@ -93,7 +90,13 @@ form.addEventListener('submit', async event => {
     const permission = wordPressPermission(address)
     const granted = chrome.permissions
       ? await chrome.permissions.request(permission)
-      : (await chrome.runtime.sendMessage({ type: 'CHECK_WORDPRESS_HOST', site: address }))?.granted
+      : (
+          await chrome.runtime.sendMessage({
+            type: 'CHECK_WORDPRESS_HOST',
+            site: address,
+            editorOrigin: frame.origin,
+          })
+        )?.granted
     if (!granted) {
       status.textContent = chrome.permissions
         ? t(
@@ -110,11 +113,14 @@ form.addEventListener('submit', async event => {
           )
       return
     }
+    if (!(await frame.checkAccess())) return
     password.value = ''
     const connection = await connectWordPress(address, user, secret)
+    if (!(await frame.checkAccess())) return
     await chrome.storage.local.set({ [storageKey]: connection })
+    if (!frame.origin) return
     showConnection(connection)
-    notifyParent()
+    frame.notifyParent()
   } catch {
     status.textContent = t(
       'Connection failed. Check the installation URL, username, application password and REST API access.',
@@ -123,18 +129,20 @@ form.addEventListener('submit', async event => {
       '接続できませんでした。URL、ユーザー名、アプリケーションパスワード、REST API の設定を確認してください。'
     )
   } finally {
-    setBusy(false)
+    setBusy(!frame.origin)
   }
 })
 
 disconnect.addEventListener('click', async () => {
-  if (!origin || disconnect.disabled) return
+  if (!frame.origin || disconnect.hidden || disconnect.disabled) return
   setBusy(true)
   try {
+    if (!(await frame.checkAccess())) return
     await chrome.storage.local.remove(storageKey)
     password.value = ''
+    if (!frame.origin) return
     showConnection(null)
-    notifyParent()
+    frame.notifyParent()
   } catch {
     status.textContent = t(
       'Could not disconnect.',
@@ -143,41 +151,28 @@ disconnect.addEventListener('click', async () => {
       '接続を解除できませんでした。'
     )
   } finally {
-    setBusy(false)
+    setBusy(!frame.origin)
   }
 })
 
-function initialize(event) {
-  if (
-    window.parent === window ||
-    window.parent !== window.top ||
-    event.source !== window.parent ||
-    event.data?.type !== 'cose-wordpress-initialize'
-  )
-    return
-  const parentOrigin = editorOrigin(event.origin)
-  if (!parentOrigin) return
+async function initialize(event) {
+  if (event.source !== window.parent || event.data?.type !== 'cose-wordpress-initialize') return
   window.removeEventListener('message', initialize)
-  origin = parentOrigin
-  storageKey = wordPressConnectionKey(origin)
-  new ResizeObserver(() => {
-    const height = Math.ceil(form.getBoundingClientRect().height)
-    window.parent.postMessage({ type: 'cose-wordpress-form-height', height }, origin)
-  }).observe(form)
-  chrome.storage.local.get(storageKey).then(
-    ({ [storageKey]: connection }) => {
-      showConnection(connection)
-      setBusy(false)
-    },
-    () => {
-      status.textContent = t(
-        'Could not load the connection.',
-        '无法读取连接。',
-        '無法讀取連線。',
-        '接続設定を読み込めませんでした。'
-      )
-    }
-  )
+  try {
+    if (!(await frame.authorize(event.origin))) return
+    storageKey = wordPressConnectionKey(frame.origin)
+    const { [storageKey]: connection } = await chrome.storage.local.get(storageKey)
+    if (!frame.origin) return
+    showConnection(connection)
+    setBusy(false)
+  } catch {
+    status.textContent = t(
+      'Could not load the connection.',
+      '无法读取连接。',
+      '無法讀取連線。',
+      '接続設定を読み込めませんでした。'
+    )
+  }
 }
 
 window.addEventListener('message', initialize)

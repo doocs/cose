@@ -73,6 +73,37 @@
       .editor-actions {
         margin-top: 8px;
       }
+      #editor-access {
+        margin: 10px 0;
+      }
+      #editor-access summary {
+        cursor: pointer;
+      }
+      #editor-access p,
+      #trusted-editors li {
+        margin-top: 6px;
+        overflow-wrap: anywhere;
+      }
+      #editor-origin {
+        font-weight: 600;
+      }
+      #authorize-editor {
+        margin-top: 8px;
+      }
+      #trusted-editors {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      #trusted-editors li {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      #trusted-editors button {
+        flex: none;
+      }
       .btn {
         --button-text: #fff;
         --button-background: var(--accent);
@@ -198,15 +229,23 @@
       <h1>COSE · 多平台文章同步</h1>
     </header>
     <p class="editor-intro">
-      在
+      首次使用
       <a href="https://github.com/doocs/md" target="_blank" rel="noopener noreferrer"
         >自托管编辑器</a
-      >中选择发布平台。
+      >时，请先授权当前站点。
     </p>
     <div class="button-row editor-actions">
       <p class="editor-hint">没有自托管编辑器？</p>
       <a href="https://md.doocs.org" class="btn" id="openOfficial">使用官方编辑器</a>
     </div>
+    <details id="editor-access">
+      <summary>授权自托管编辑器</summary>
+      <p id="editor-origin" dir="ltr"></p>
+      <p id="editor-access-help" class="editor-hint"></p>
+      <button class="btn" id="authorize-editor" type="button" hidden>授权此站点</button>
+      <ul id="trusted-editors"></ul>
+      <p id="editor-access-status" role="status"></p>
+    </details>
     <details>
       <summary id="sessionSummary">清理平台登录 Cookie</summary>
       <p id="sessionHelp">清理后，同一浏览器配置中的平台标签页可能会退出登录。</p>

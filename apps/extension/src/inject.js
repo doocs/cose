@@ -15,8 +15,8 @@
   }
 
   // 监听来自 content script 的响应
-  window.addEventListener('message', event => {
-    if (event.source !== window) return
+  function receiveMessage(event) {
+    if (event.source !== window || event.origin !== window.location.origin) return
     if (!event.data || event.data.source !== 'cose-extension') return
 
     const {
@@ -82,7 +82,8 @@
         pending.reject(new Error('扩展上下文已失效，请刷新页面'))
       }
     }
-  })
+  }
+  window.addEventListener('message', receiveMessage)
 
   // 发送消息到 content script 并等待响应
   function sendMessage(type, payload) {
@@ -108,7 +109,7 @@
             requestId: id,
             payload,
           },
-          '*'
+          window.location.origin
         )
       } catch (error) {
         clearTimeout(timer)
@@ -410,7 +411,7 @@
   ]
 
   // 暴露 $cose 全局对象
-  window.$cose = {
+  const api = {
     // 版本标识
     version: '1.0.0',
 
@@ -680,6 +681,21 @@
       syncAll()
     },
   }
+
+  window.$cose = api
+  window.addEventListener(
+    'cose-access-revoked',
+    () => {
+      window.removeEventListener('message', receiveMessage)
+      if (window.$cose === api) delete window.$cose
+      for (const pending of pendingRequests.values()) {
+        clearTimeout(pending.timer)
+        pending.reject(new Error('COSE editor access revoked'))
+      }
+      pendingRequests.clear()
+    },
+    { once: true }
+  )
 
   // 通知页面插件已加载
   console.log('[COSE] 文章同步助手已加载')

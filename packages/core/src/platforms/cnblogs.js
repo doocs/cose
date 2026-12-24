@@ -38,7 +38,10 @@ async function fillCnblogsContent(content, waitFor, setInputValue) {
 
   // 尝试 TinyMCE
   if (window.tinymce && window.tinymce.activeEditor) {
-    window.tinymce.activeEditor.setContent(contentToFill)
+    const article = document.createElement('div')
+    if (!markdown && body && article.setHTML) article.setHTML(body)
+    else article.innerText = contentToFill
+    window.tinymce.activeEditor.setContent(article.innerHTML)
     console.log('[COSE] 博客园 TinyMCE 填充成功')
     return
   }

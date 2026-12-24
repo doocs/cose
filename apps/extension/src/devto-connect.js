@@ -1,4 +1,6 @@
-import { devtoPermission, editorOrigin, getDevtoUsername } from '@cose/core/src/platforms/devto.js'
+import { devtoPermission, getDevtoUsername } from '@cose/core/src/platforms/devto.js'
+import { connectionFrame } from './connection-frame.js'
+import { officialEditor } from './editor-trust.js'
 
 const form = document.getElementById('devtoForm')
 const key = document.getElementById('devtoKey')
@@ -18,22 +20,11 @@ document.getElementById('devtoHelp').textContent = text(
   'キーはこのブラウザーの COSE に保存されます。更新するには新しいキーを入力してください。'
 )
 
-const source = window.parent !== window && editorOrigin(document.referrer)
+const frame = connectionFrame(form, 'devto')
 let connection
 
-if (source) {
-  new ResizeObserver(() => {
-    const height = Math.ceil(form.getBoundingClientRect().height)
-    window.parent.postMessage({ type: 'cose-devto-form-height', height }, source)
-  }).observe(form)
-}
-
-function notifyParent() {
-  window.parent.postMessage({ type: 'cose-devto-connection-changed' }, source)
-}
-
 function showConnection() {
-  const connected = connection?.editorOrigin === source || source === 'https://md.doocs.org'
+  const connected = connection?.editorOrigin === frame.origin || frame.origin === officialEditor
   disconnect.hidden = !(connected && connection?.apiKey)
   status.textContent = disconnect.hidden
     ? ''
@@ -41,24 +32,18 @@ function showConnection() {
 }
 
 async function initialize() {
-  if (!source) {
-    status.textContent = text(
-      'Open this form from the MD editor.',
-      '请从 MD 编辑器打开此表单。',
-      'MD エディターからこのフォームを開いてください。'
-    )
-    return
-  }
+  const source = await chrome.runtime.sendMessage({ type: 'GET_DEVTO_EDITOR' })
+  if (!(await frame.authorize(source))) return
   ;({ devtoConnection: connection } = await chrome.storage.local.get('devtoConnection'))
+  if (!frame.origin) return
   showConnection()
   connect.disabled = false
 }
 
 form.addEventListener('submit', async event => {
   event.preventDefault()
-  if (!source || connect.disabled || !key.value.trim()) return
+  if (!frame.origin || connect.disabled || !key.value.trim()) return
   const apiKey = key.value.trim()
-  key.value = ''
   connect.disabled = true
   disconnect.disabled = true
   status.textContent = text(
@@ -67,7 +52,20 @@ form.addEventListener('submit', async event => {
     'DEV.to のキーを確認しています…'
   )
   try {
-    if (!(await chrome.permissions.request(devtoPermission))) {
+    if (!chrome.permissions) {
+      const result = await chrome.runtime.sendMessage({
+        type: 'CHECK_DEVTO_HOST',
+        editorOrigin: frame.origin,
+      })
+      if (!result?.granted) {
+        status.textContent = text(
+          'Open COSE in the Firefox toolbar, allow dev.to, then click Connect again.',
+          '请在 Firefox 工具栏打开 COSE，授权 dev.to 后再次点击「连接」。',
+          'Firefox のツールバーで COSE を開き、dev.to を許可してから再度「接続」を押してください。'
+        )
+        return
+      }
+    } else if (!(await chrome.permissions.request(devtoPermission))) {
       status.textContent = text(
         'Allow access to dev.to to connect.',
         '请允许 COSE 访问 dev.to。',
@@ -75,13 +73,18 @@ form.addEventListener('submit', async event => {
       )
       return
     }
+    if (!(await frame.checkAccess())) return
+    key.value = ''
     const username = await getDevtoUsername(apiKey)
-    const editor = source === 'https://md.doocs.org' ? (connection?.editorOrigin ?? null) : source
+    if (!(await frame.checkAccess())) return
+    const editor =
+      frame.origin === officialEditor ? (connection?.editorOrigin ?? null) : frame.origin
     const saved = { apiKey, username, editorOrigin: editor }
     await chrome.storage.local.set({ devtoConnection: saved })
+    if (!frame.origin) return
     connection = saved
     showConnection()
-    notifyParent()
+    frame.notifyParent()
   } catch {
     status.textContent = text(
       'Could not connect. Check the API key and try again.',
@@ -89,21 +92,23 @@ form.addEventListener('submit', async event => {
       '接続できませんでした。API キーを確認して再試行してください。'
     )
   } finally {
-    connect.disabled = false
-    disconnect.disabled = false
+    connect.disabled = !frame.origin
+    disconnect.disabled = !frame.origin
   }
 })
 
 disconnect.addEventListener('click', async () => {
-  if (!source || disconnect.hidden || disconnect.disabled) return
+  if (!frame.origin || disconnect.hidden || disconnect.disabled) return
   connect.disabled = true
   disconnect.disabled = true
   try {
+    if (!(await frame.checkAccess())) return
     await chrome.storage.local.remove('devtoConnection')
+    if (!frame.origin) return
     connection = null
     key.value = ''
     showConnection()
-    notifyParent()
+    frame.notifyParent()
   } catch {
     status.textContent = text(
       'Could not disconnect.',
@@ -111,8 +116,8 @@ disconnect.addEventListener('click', async () => {
       '接続を解除できませんでした。'
     )
   } finally {
-    connect.disabled = false
-    disconnect.disabled = false
+    connect.disabled = !frame.origin
+    disconnect.disabled = !frame.origin
   }
 })
 
