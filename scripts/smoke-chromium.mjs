@@ -4,6 +4,9 @@ import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { chromium } from 'playwright-core'
 
+import { checkEditorFill } from './smoke-editor-fill.mjs'
+import { checkArticlePlatforms, checkWechatArticle } from './smoke-article-platforms.mjs'
+import { checkPasteEditors } from './smoke-paste-editors.mjs'
 import { editorMessages } from '../apps/extension/src/editor-access.js'
 import { mcpPopupMessages } from '../apps/extension/src/mcp-popup-messages.js'
 import { platformSessions } from '../apps/extension/src/platform-sessions.js'
@@ -121,6 +124,10 @@ try {
   await checkEditorLogout(context, page)
   await checkPopupLanguages(context, page)
   await checkRichText(context, page)
+  await checkWechatArticle(context, page, syncPost)
+  await checkEditorFill(context, page, syncPost)
+  await checkPasteEditors(context, page, syncPost)
+  await checkArticlePlatforms(context, page, syncPost)
 
   // Use a pre-granted platform host so the popup can exercise real origin grants
   // and dynamic script registration without a native browser permission prompt.
@@ -454,7 +461,7 @@ async function checkZhihu(context) {
     })
   )
 
-  for (const scenario of ['loaded', 'failed', 'missing', 'text']) {
+  for (const scenario of ['loaded', 'failed', 'missing', 'missing-text', 'text']) {
     await page.goto(draftUrl)
     await page.clock.install()
     await page.evaluate(
@@ -484,14 +491,16 @@ async function checkZhihu(context) {
             if (url !== '/api/articles/123/draft') throw new Error('Unexpected API URL')
             return Response.json({
               title: document.querySelector('textarea').value,
-              content: '<p>Article text</p>' + `<img src="${image}">`.repeat(count),
+              content:
+                (scenario === 'missing-text' ? '<p><br></p>' : '<p>Article text</p>') +
+                `<img src="${image}">`.repeat(count),
             })
           }
           setTimeout(() => {
             if (scenario === 'failed') rendered.innerHTML += '<figure><div>上传失败</div></figure>'
             else count = 1
           }, 1000)
-          if (scenario === 'loaded')
+          if (scenario === 'loaded' || scenario === 'missing-text')
             setTimeout(() => {
               count = 2
             }, 2500)
@@ -534,11 +543,12 @@ async function checkZhihu(context) {
       if (scenario === 'loaded' || scenario === 'missing') {
         assert.equal(settled, false, 'The first autosave must not complete the article')
       }
-      await page.clock.runFor(scenario === 'missing' ? 31000 : 6500)
+      await page.clock.runFor(scenario.startsWith('missing') ? 31000 : 6500)
       const actual = await result
       assert.equal(actual.success, scenario === 'loaded' || scenario === 'text', actual.message)
       if (scenario === 'failed') assert.match(actual.message, /上传失败/)
       if (scenario === 'missing') assert.match(actual.message, /已确认 1 张，原文 2 张/)
+      if (scenario === 'missing-text') assert.match(actual.message, /未检测到正文文字/)
       assert.equal(reloads, actual.success ? 1 : 0)
     } finally {
       globalThis.chrome = oldChrome

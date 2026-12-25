@@ -48,6 +48,7 @@ async function fillZhihuContent(title, markdown, body) {
 
   const source = parseArticle(body || '')
   const expectedImages = source.querySelectorAll('img[src]').length
+  const expectsText = Boolean(source.textContent.trim())
   const hasSourceImages =
     expectedImages > 0 || (!body && /!\[[^\]]*\](?:\(|\[)|<img\b/i.test(markdown || ''))
 
@@ -110,6 +111,7 @@ async function fillZhihuContent(title, markdown, body) {
   const deadline = Date.now() + (hasSourceImages ? 30000 : 3000)
   let hasImages = hasSourceImages
   let savedImages = 0
+  let missingText = false
   do {
     const currentEditor = getEditor()
     const figures = currentEditor?.querySelectorAll('figure') ?? []
@@ -149,7 +151,8 @@ async function fillZhihuContent(title, markdown, body) {
                 (url.hostname.endsWith('.zhimg.com') || url.hostname === 'pic-private.zhihu.com')
               )
             }).length
-            if (savedImages >= Math.max(1, expectedImages)) {
+            missingText = expectsText && !saved.textContent.trim()
+            if (!missingText && savedImages >= Math.max(1, expectedImages)) {
               return { success: true, hasImages: true }
             }
           }
@@ -161,6 +164,9 @@ async function fillZhihuContent(title, markdown, body) {
     await sleep(hasImages ? 1000 : 250)
   } while (Date.now() < deadline)
 
+  if (missingText && savedImages >= Math.max(1, expectedImages)) {
+    return { success: false, error: '知乎草稿已保存图片，但未检测到正文文字，请在编辑器中检查' }
+  }
   return {
     success: false,
     error: hasImages

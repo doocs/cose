@@ -1,3 +1,4 @@
+import { fillArticleEditor } from './article-editors.js'
 import { requestEditorAccess, restoreEditorScripts } from './editor-grant.js'
 import { twitterArticleHtml } from './twitter-article.js'
 import { runDocumentTask } from './document-tasks.js'
@@ -377,7 +378,7 @@ async function addTabToSyncGroup(tabId, windowId) {
 
 // Both the editor bridge and MCP go through this boundary before a platform
 // can receive HTML. A Chrome service worker must delegate to a DOM context.
-async function prepareArticle(content) {
+async function prepareArticle(content, platformId) {
   if (!content || typeof content !== 'object') throw new Error('无效的文章内容')
   for (const key of [
     'title',
@@ -394,7 +395,7 @@ async function prepareArticle(content) {
   }
   const { body, wechatHtml } = content
   if (!body && !wechatHtml) return content
-  const payload = { body, wechatHtml }
+  const payload = { body, wechatHtml, wechat: platformId === 'wechat' }
   const result = await sendOffscreenMessage({ type: 'OFFSCREEN_SANITIZE_ARTICLE', payload })
   if (typeof result?.body !== 'string' || typeof result.wechatHtml !== 'string') {
     throw new Error('无法安全处理文章内容')
@@ -446,7 +447,10 @@ async function syncMcpArticle(article, windowId) {
   ) {
     return { status: 'not_confirmed', message: '草稿标题或正文无效' }
   }
-  const articleContent = await prepareArticle(mcpArticleContent({ title, markdown, text }))
+  const articleContent = await prepareArticle(
+    mcpArticleContent({ title, markdown, text }),
+    platform.id
+  )
   const draftHandler = Object.hasOwn(MCP_DRAFT_HANDLERS, platform.id)
     ? MCP_DRAFT_HANDLERS[platform.id]
     : null
@@ -589,7 +593,7 @@ async function handleMessage(request, sender) {
       currentSyncGroupId = null
       return { success: true }
     case 'SYNC_TO_PLATFORM': {
-      const content = await prepareArticle(request.content)
+      const content = await prepareArticle(request.content, request.platformId)
       if (!(await isTrustedEditor(sender))) return { error: 'Editor access denied' }
       if (request.platformId === 'substack') return await syncSubstackDraft(content, sender)
       if (request.platformId === 'devto') return await syncDevtoDraft(content, sender)
@@ -993,7 +997,9 @@ async function syncToPlatform(platformId, content, windowId) {
               titleInput.focus()
               // 使用 native setter 确保 React/Vue 等框架能检测到变化
               const nativeSetter = Object.getOwnPropertyDescriptor(
-                window.HTMLTextAreaElement.prototype,
+                titleInput.tagName === 'INPUT'
+                  ? HTMLInputElement.prototype
+                  : HTMLTextAreaElement.prototype,
                 'value'
               )?.set
               if (nativeSetter) {
@@ -1050,8 +1056,17 @@ async function syncToPlatform(platformId, content, windowId) {
                 console.log('[COSE] paste 事件未生效，尝试备用方案')
                 const parsed = new DOMParser().parseFromString(htmlBody, 'text/html')
                 contentEditor.replaceChildren(...parsed.body.childNodes)
+                contentEditor.dispatchEvent(new Event('input', { bubbles: true }))
               }
 
+              if (title && titleInput?.value !== title)
+                return { success: false, error: '未确认小红书标题写入' }
+              if (
+                !contentEditor.textContent.trim() &&
+                !contentEditor.querySelector('img,svg,video')
+              ) {
+                return { success: false, error: '未确认小红书正文写入' }
+              }
               return { success: true, method: 'paste-html', length: htmlBody.length }
             }
 
@@ -1066,6 +1081,13 @@ async function syncToPlatform(platformId, content, windowId) {
       })
 
       console.log('[COSE] 小红书填充结果:', fillResult[0]?.result)
+      if (!fillResult[0]?.result?.success) {
+        return {
+          success: false,
+          message: fillResult[0]?.result?.error || '未确认文章写入',
+          tabId: tab.id,
+        }
+      }
 
       // 等待内容注入完成
       await new Promise(resolve => setTimeout(resolve, 1000))
@@ -1610,110 +1632,27 @@ async function syncToPlatform(platformId, content, windowId) {
       return { success: true, message: '已同步到抖音', tabId: tab.id }
     }
 
-    // 搜狐号：使用剪贴板 HTML 粘贴到编辑器（类似微信公众号）
-    if (platformId === 'sohu') {
-      // 等待页面完全加载
-      await new Promise(resolve => setTimeout(resolve, 3000))
-
-      // 使用剪贴板 HTML（带完整样式）或降级到 body
-      const htmlContent = content.wechatHtml || content.body
-      console.log('[COSE] 搜狐号 HTML 内容长度:', htmlContent?.length || 0)
-
-      // 填充标题和内容
-      await chrome.scripting.executeScript({
+    if (
+      ['sohu', 'weibo', 'baijiahao', 'sspai', 'cto51', 'cnblogs', 'medium'].includes(platformId)
+    ) {
+      const [injection] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        func: (title, htmlBody) => {
-          // 填充标题
-          const titleInput = document.querySelector('input[placeholder*="标题"]')
-          if (titleInput && title) {
-            titleInput.focus()
-            const nativeSetter = Object.getOwnPropertyDescriptor(
-              window.HTMLInputElement.prototype,
-              'value'
-            ).set
-            nativeSetter.call(titleInput, title)
-            titleInput.dispatchEvent(new Event('input', { bubbles: true }))
-            titleInput.dispatchEvent(new Event('change', { bubbles: true }))
-            console.log('[COSE] 搜狐号标题填充成功')
-          }
-
-          // 找到 Quill 编辑器
-          const editor = document.querySelector('.ql-editor')
-          if (editor && htmlBody) {
-            editor.focus()
-
-            // 清空现有内容
-            editor.replaceChildren()
-
-            // 使用 DataTransfer 触发 paste 事件
-            const dt = new DataTransfer()
-            dt.setData('text/html', htmlBody)
-            dt.setData('text/plain', htmlBody.replace(/<[^>]*>/g, ''))
-
-            const pasteEvent = new ClipboardEvent('paste', {
-              bubbles: true,
-              cancelable: true,
-              clipboardData: dt,
-            })
-
-            editor.dispatchEvent(pasteEvent)
-            console.log('[COSE] 搜狐号内容已通过 paste 事件注入')
-          } else {
-            console.log('[COSE] 搜狐号未找到编辑器')
-          }
-        },
-        args: [content.title, htmlContent],
         world: 'MAIN',
+        func: fillArticleEditor,
+        args: [
+          platformId,
+          content.title || '',
+          content.wechatHtml || content.body || '',
+          content.markdown || '',
+        ],
       })
-
-      // 等待内容注入完成
-      await new Promise(resolve => setTimeout(resolve, 2000))
-
-      return { success: true, message: '已同步到搜狐号', tabId: tab.id }
-    }
-
-    // 微博头条：使用 ProseMirror 编辑器
-    if (platformId === 'weibo') {
-      // 等待页面完全加载
-      await new Promise(resolve => setTimeout(resolve, 3000))
-
-      // 使用剪贴板 HTML（带完整样式）或降级到 body
-      const htmlContent = content.wechatHtml || content.body
-      console.log('[COSE] 微博头条 HTML 内容长度:', htmlContent?.length || 0)
-
-      // 填充标题和内容
-      const fillResult = await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: (title, htmlBody) => {
-          // 填充标题
-          const titleInput = document.querySelector('textarea[placeholder*="标题"]')
-          if (titleInput && title) {
-            titleInput.focus()
-            titleInput.value = title
-            titleInput.dispatchEvent(new Event('input', { bubbles: true }))
-            titleInput.dispatchEvent(new Event('change', { bubbles: true }))
-            console.log('[COSE] 微博头条标题填充成功')
-          }
-
-          // 填充内容 - 微博使用 ProseMirror/TipTap 编辑器
-          const editor = document.querySelector('.ProseMirror')
-          if (editor && htmlBody) {
-            const parsed = new DOMParser().parseFromString(htmlBody, 'text/html')
-            editor.replaceChildren(...parsed.body.childNodes)
-            editor.dispatchEvent(new Event('input', { bubbles: true }))
-            console.log('[COSE] 微博头条内容填充成功')
-            return { success: true }
-          }
-
-          return { success: false, error: 'Editor not found' }
-        },
-        args: [content.title, htmlContent],
-        world: 'MAIN',
-      })
-
-      console.log('[COSE] 微博头条填充结果:', fillResult)
-
-      // 等待内容注入完成
+      const result = injection?.result
+      if (!result?.success) {
+        return { success: false, message: result?.error || '未确认文章写入', tabId: tab.id }
+      }
+      if (platformId !== 'weibo') {
+        return { success: true, message: '已填充标题和正文，请检查并发布', tabId: tab.id }
+      }
       await new Promise(resolve => setTimeout(resolve, 1000))
 
       // 点击保存草稿按钮
@@ -2338,169 +2277,6 @@ async function syncToPlatform(platformId, content, windowId) {
       return { success: true, message: '已同步到华为开发者文章', tabId: tab.id }
     }
 
-    // 百家号：使用剪贴板 HTML 粘贴到编辑器
-    if (platformId === 'baijiahao') {
-      // 等待页面完全加载
-      await new Promise(resolve => setTimeout(resolve, 3000))
-
-      // 使用剪贴板 HTML（带完整样式）或降级到 body
-      const htmlContent = content.wechatHtml || content.body
-      console.log('[COSE] 百家号 HTML 内容长度:', htmlContent?.length || 0)
-
-      // 填充标题和内容
-      await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: (title, htmlBody) => {
-          // 填充标题 - 百家号标题在 contenteditable div 中
-          const titleEditor =
-            document.querySelector('.client_components_titleInput [contenteditable="true"]') ||
-            document.querySelector(
-              '.client_pages_edit_components_titleInput [contenteditable="true"]'
-            ) ||
-            document.querySelector('[class*="titleInput"] [contenteditable="true"]')
-
-          if (titleEditor && title) {
-            titleEditor.focus()
-            titleEditor.replaceChildren()
-            document.execCommand('insertText', false, title)
-            if (!titleEditor.textContent) {
-              const paragraph = document.createElement('p')
-              paragraph.dir = 'auto'
-              paragraph.textContent = title
-              titleEditor.replaceChildren(paragraph)
-            }
-            titleEditor.dispatchEvent(new Event('input', { bubbles: true }))
-            console.log('[COSE] 百家号标题已填充')
-          }
-
-          // 等待一下再填充内容
-          setTimeout(() => {
-            // 尝试通过 UEditor API 填充
-            if (window.UE_V2 && window.UE_V2.instants && window.UE_V2.instants.ueditorInstant0) {
-              try {
-                const editor = window.UE_V2.instants.ueditorInstant0
-
-                // 提取原始 HTML 中的公式（包含完整 SVG）
-                const parsed = new DOMParser().parseFromString(htmlBody, 'text/html')
-                const originalFormulas = parsed.querySelectorAll('.katex-inline, .katex-block')
-                console.log('[COSE] 百家号提取到', originalFormulas.length, '个公式')
-
-                // 先用 setContent 设置内容（公式 SVG 会被过滤）
-                editor.setContent(htmlBody)
-
-                // 然后直接向 iframe 注入完整的公式 SVG
-                if (originalFormulas.length > 0) {
-                  setTimeout(() => {
-                    const iframe = document.querySelector('iframe')
-                    if (iframe && iframe.contentDocument) {
-                      const iframeDoc = iframe.contentDocument
-                      const emptyFormulas = iframeDoc.querySelectorAll(
-                        '.katex-inline, .katex-block, section.katex-block'
-                      )
-
-                      emptyFormulas.forEach((emptyFormula, index) => {
-                        const original = originalFormulas[index]
-                        if (original?.querySelector('svg')) {
-                          emptyFormula.replaceWith(iframeDoc.importNode(original, true))
-                        }
-                      })
-
-                      console.log('[COSE] 百家号公式 SVG 已恢复')
-                      editor.fireEvent('contentChange')
-                    }
-                  }, 300)
-                }
-
-                editor.fireEvent('contentChange')
-                editor.fireEvent('selectionchange')
-                console.log('[COSE] 百家号通过 UEditor API 填充成功')
-                return
-              } catch (e) {
-                console.log('[COSE] 百家号 UEditor API 调用失败', e)
-              }
-            }
-          }, 500)
-        },
-        args: [content.title, htmlContent],
-        world: 'MAIN',
-      })
-
-      // 等待内容注入完成
-      await new Promise(resolve => setTimeout(resolve, 2000))
-
-      return { success: true, message: '已同步到百家号', tabId: tab.id }
-    }
-
-    // 少数派：使用剪贴板 HTML 粘贴到编辑器
-    if (platformId === 'sspai') {
-      // 等待页面完全加载
-      await new Promise(resolve => setTimeout(resolve, 3000))
-
-      // 使用剪贴板 HTML（带完整样式）或降级到 body
-      const htmlContent = content.wechatHtml || content.body
-      console.log('[COSE] 少数派 HTML 内容长度:', htmlContent?.length || 0)
-
-      // 填充标题和内容
-      await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: (title, htmlBody) => {
-          // 填充标题 - 少数派使用 textarea
-          const titleInput =
-            document.querySelector('textarea[placeholder*="标题"]') ||
-            document.querySelector('input[placeholder*="标题"]')
-
-          if (titleInput && title) {
-            titleInput.focus()
-            // 使用 native setter 来绕过 Vue/React 的受控组件
-            const nativeSetter =
-              Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set ||
-              Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
-            nativeSetter.call(titleInput, title)
-            // 触发事件
-            titleInput.dispatchEvent(
-              new InputEvent('input', { bubbles: true, data: title, inputType: 'insertText' })
-            )
-            titleInput.dispatchEvent(new Event('change', { bubbles: true }))
-            titleInput.dispatchEvent(new Event('blur', { bubbles: true }))
-            console.log('[COSE] 少数派标题已填充')
-          }
-
-          // 等待一下再填充内容
-          setTimeout(() => {
-            // 找到 ProseMirror 编辑器
-            const editor =
-              document.querySelector('.ProseMirror') ||
-              document.querySelector('[contenteditable="true"]')
-
-            if (editor && htmlBody) {
-              editor.focus()
-
-              // 方法：创建 DataTransfer 并触发 paste 事件
-              const dt = new DataTransfer()
-              dt.setData('text/html', htmlBody)
-              dt.setData('text/plain', htmlBody.replace(/<[^>]*>/g, ''))
-
-              const pasteEvent = new ClipboardEvent('paste', {
-                bubbles: true,
-                cancelable: true,
-                clipboardData: dt,
-              })
-
-              editor.dispatchEvent(pasteEvent)
-              console.log('[COSE] 少数派内容已通过 paste 事件注入')
-            }
-          }, 500)
-        },
-        args: [content.title, htmlContent],
-        world: 'MAIN',
-      })
-
-      // 等待内容注入完成
-      await new Promise(resolve => setTimeout(resolve, 2000))
-
-      return { success: true, message: '已同步到少数派', tabId: tab.id }
-    }
-
     // 支付宝开放平台：使用 ne-engine 富文本编辑器
     if (platformId === 'alipayopen') {
       // 等待页面完全加载
@@ -2640,6 +2416,13 @@ async function syncToPlatform(platformId, content, windowId) {
       })
 
       console.log('[COSE] 支付宝开放平台填充结果:', fillResult[0]?.result)
+      if (!fillResult[0]?.result?.success) {
+        return {
+          success: false,
+          message: fillResult[0]?.result?.error || '未确认文章写入',
+          tabId: tab.id,
+        }
+      }
 
       // 等待内容注入完成
       await new Promise(resolve => setTimeout(resolve, 1000))
@@ -2798,6 +2581,13 @@ async function syncToPlatform(platformId, content, windowId) {
       })
 
       console.log('[COSE] 电子发烧友填充结果:', fillResult[0]?.result)
+      if (!fillResult[0]?.result?.success) {
+        return {
+          success: false,
+          message: fillResult[0]?.result?.error || '未确认文章写入',
+          tabId: tab.id,
+        }
+      }
 
       // 等待内容注入完成
       await new Promise(resolve => setTimeout(resolve, 1000))
@@ -2986,13 +2776,20 @@ async function syncToPlatform(platformId, content, windowId) {
 
     // 其他平台使用 scripting API 直接注入填充脚本
     // 使用 MAIN world 才能访问页面的 CodeMirror 实例
-    await chrome.scripting.executeScript({
+    const [injection] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: fillContentOnPage,
       args: [content, platformId],
       world: 'MAIN',
     })
 
+    if (!injection?.result?.success) {
+      return {
+        success: false,
+        message: injection?.result?.error || '未确认文章写入',
+        tabId: tab.id,
+      }
+    }
     return { success: true, message: '已打开发布页面并填充内容', tabId: tab.id }
   } catch (error) {
     return { success: false, message: error.message }
@@ -3153,40 +2950,6 @@ function fillContentOnPage(content, platformId) {
         console.log('[COSE] OSChina 未找到 Markdown textarea')
       }
     }
-    // 博客园
-    else if (host.includes('cnblogs.com')) {
-      // 等待页面加载
-      await new Promise(resolve => setTimeout(resolve, 1000))
-
-      // 填充标题 - 博客园标题输入框
-      const titleInput =
-        (await waitFor('input[placeholder="标题"]')) || document.querySelector('input')
-      if (titleInput) {
-        titleInput.focus()
-        titleInput.value = title
-        titleInput.dispatchEvent(new Event('input', { bubbles: true }))
-        titleInput.dispatchEvent(new Event('change', { bubbles: true }))
-        console.log('[COSE] 博客园标题填充成功')
-      } else {
-        console.log('[COSE] 博客园未找到标题输入框')
-      }
-
-      // 等待编辑器加载
-      await new Promise(resolve => setTimeout(resolve, 500))
-
-      // 博客园使用 id="md-editor" 的 textarea 作为 Markdown 编辑器
-      const editor =
-        document.querySelector('#md-editor') || document.querySelector('textarea.not-resizable')
-      if (editor) {
-        editor.focus()
-        editor.value = contentToFill
-        editor.dispatchEvent(new Event('input', { bubbles: true }))
-        editor.dispatchEvent(new Event('change', { bubbles: true }))
-        console.log('[COSE] 博客园内容填充成功')
-      } else {
-        console.log('[COSE] 博客园未找到编辑器')
-      }
-    }
     // InfoQ
     else if (host.includes('infoq.cn')) {
       // 填充标题
@@ -3197,7 +2960,7 @@ function fillContentOnPage(content, platformId) {
         setInputValue(titleInput, title)
         console.log('[COSE] InfoQ 标题填充成功')
       } else {
-        console.log('[COSE] InfoQ 未找到标题输入框')
+        throw new Error('InfoQ 未找到标题输入框')
       }
 
       // fillContentOnPage already runs in the main world.
@@ -3216,11 +2979,18 @@ function fillContentOnPage(content, platformId) {
               clipboardData,
             })
           )
+          await new Promise(resolve => setTimeout(resolve, 500))
+          if (
+            titleInput.value !== title ||
+            (!view.state.doc.textContent?.trim() && !view.dom.querySelector('img'))
+          ) {
+            throw new Error('未确认 InfoQ 标题或正文写入')
+          }
           return
         }
         await new Promise(resolve => setTimeout(resolve, 500))
       }
-      console.log('[COSE] InfoQ 编辑器初始化超时')
+      throw new Error('InfoQ 编辑器初始化超时')
     }
     // 简书
     else if (host.includes('jianshu.com')) {
@@ -3341,55 +3111,6 @@ function fillContentOnPage(content, platformId) {
        */
       codeMirror.setValue(contentToFill)
       console.log('[COSE] TencentCloud 内容填充成功')
-    }
-    // Medium
-    else if (host.includes('medium.com')) {
-      console.log('[COSE] Medium 开始同步...')
-
-      // 等待编辑器加载
-      await new Promise(resolve => setTimeout(resolve, 2000))
-
-      /**
-       * 第一步：填充标题
-       * Medium 的标题在 h3.graf--title 元素中
-       */
-      const titleEl = document.querySelector('h3.graf--title')
-      if (titleEl && title) {
-        titleEl.focus()
-        titleEl.textContent = title
-        titleEl.dispatchEvent(new Event('input', { bubbles: true }))
-        console.log('[COSE] Medium 标题填充成功')
-      }
-
-      /**
-       * 第二步：填充内容
-       * Medium 使用 contenteditable 编辑器，通过 paste 事件注入 HTML 内容
-       * 使用剪贴板 HTML（带完整样式）或降级到 body
-       */
-      const htmlContent = wechatHtml || body || ''
-      const contentEl = document.querySelector('p.graf--p')
-
-      if (contentEl && htmlContent) {
-        contentEl.focus()
-
-        // 创建 DataTransfer 并设置 HTML 内容
-        const dt = new DataTransfer()
-        dt.setData('text/html', htmlContent)
-        dt.setData('text/plain', htmlContent.replace(/<[^>]*>/g, ''))
-
-        const pasteEvent = new ClipboardEvent('paste', {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: dt,
-        })
-
-        contentEl.dispatchEvent(pasteEvent)
-        console.log('[COSE] Medium 内容填充成功')
-      }
-    }
-    // 搜狐号 - 由 syncToPlatform 单独处理，这里跳过
-    else if (host.includes('mp.sohu.com')) {
-      console.log('[COSE] 搜狐号由 syncToPlatform 处理')
     }
     // ModelScope 魔搭社区
     // 使用仓颉(cangjie)富文本编辑器，需要特殊的事件序列来触发"转为富文本"
@@ -3525,7 +3246,10 @@ function fillContentOnPage(content, platformId) {
     console.log('[COSE] 内容已填充，请检查并发布')
   }
 
-  fill().catch(console.error)
+  return fill().then(
+    () => ({ success: true }),
+    error => ({ success: false, error: error.message })
+  )
 }
 
 // 等待标签页加载

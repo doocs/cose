@@ -5,6 +5,17 @@ import DOMPurify from 'dompurify'
 if (DOMPurify.isSupported) {
   DOMPurify.addHook('uponSanitizeAttribute', (node, attr) => {
     const name = attr.attrName
+    // MD's WeChat account card is data-only. Do not pass through arbitrary
+    // attributes, markup in data fields or non-HTTPS avatar URLs.
+    if (node.localName === 'mp-common-profile') {
+      attr.keepAttr =
+        /^(class|data-(pluginname|id|nickname|headimg|signature|service_type|verify_status))$/.test(
+          name
+        ) &&
+        !/[<>"'`]/.test(attr.attrValue) &&
+        (name !== 'data-headimg' || /^https:\/\//i.test(attr.attrValue))
+      return
+    }
     if (name === 'xlink:href' || (name === 'href' && node.localName === 'use')) {
       attr.keepAttr = /^#[\w:.-]+$/.test(attr.attrValue)
     }
@@ -17,12 +28,12 @@ if (DOMPurify.isSupported) {
   })
 }
 
-function clean(html) {
+function clean(html, wechat) {
   if (!html) return ''
   if (typeof html !== 'string' || !DOMPurify.isSupported)
     throw new Error('HTML sanitizer unavailable')
   return DOMPurify.sanitize(html, {
-    ADD_TAGS: ['mjx-container', 'use'],
+    ADD_TAGS: ['mjx-container', 'use', ...(wechat ? ['mp-common-profile'] : [])],
     ADD_ATTR: ['jax', 'display'],
     FORBID_TAGS: [
       'style',
@@ -45,6 +56,6 @@ function clean(html) {
   })
 }
 
-export function sanitizeArticleHtml({ body, wechatHtml }) {
-  return { body: clean(body), wechatHtml: clean(wechatHtml) }
+export function sanitizeArticleHtml({ body, wechatHtml, wechat }) {
+  return { body: clean(body, wechat), wechatHtml: clean(wechatHtml, wechat) }
 }
