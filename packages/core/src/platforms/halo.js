@@ -46,7 +46,7 @@ async function connectHalo(site, token) {
 }
 
 async function getConnection(sender) {
-  const origin = sender.frameId === 0 && sender.tab && editorOrigin(sender.url)
+  const origin = sender.tab && editorOrigin(sender.url)
   if (!origin) return null
   const key = haloConnectionKey(origin)
   const { [key]: connection } = await chrome.storage.local.get(key)

@@ -27,7 +27,7 @@ function editorOrigin(value) {
 }
 
 async function getDevtoConnection(sender) {
-  const source = sender.frameId === 0 && sender.tab && editorOrigin(sender.url)
+  const source = sender.tab && editorOrigin(sender.url)
   if (!source) return null
 
   const { devtoConnection } = await chrome.storage.local.get('devtoConnection')

@@ -166,7 +166,7 @@ async function getConnection() {
 }
 
 function getEditorOrigin(sender) {
-  if (sender?.frameId !== 0 || !sender.tab || !sender.url) return null
+  if (!sender?.tab || !sender.url) return null
   const source = new URL(sender.url).origin
   return source === editorOrigin || source === localEditorOrigin ? source : null
 }

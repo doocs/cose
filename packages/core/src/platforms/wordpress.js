@@ -10,7 +10,7 @@ const WordPressPlatform = {
 }
 
 function wordPressEditor(sender) {
-  return sender.frameId === 0 && sender.tab && editorOrigin(sender.url)
+  return sender.tab && editorOrigin(sender.url)
 }
 
 function wordPressConnectionKey(origin) {
