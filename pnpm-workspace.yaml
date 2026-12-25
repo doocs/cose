@@ -10,6 +10,16 @@ overrides:
   'minimatch@3>brace-expansion': 1.1.22
   # rimraf 5 pins the vulnerable glob 10 line.
   'flat-cache@4>rimraf': 6.1.6
+  cross-spawn: 7.1.2
+  hono: 4.13.26
+  'minimatch@10': 11.0.23
+  semver: 7.8.6
+  parse5: 8.1.1
+  'parse5-htmlparser2-tree-adapter': 8.0.2
+  'parse5-parser-stream': 8.1.1
+  css-what: 8.1.0
+  # cheerio 1.2 still expects domutils.isTag, which moved to domhandler in v4.
+  domutils: 'file:packages/domutils-compat'
 allowBuilds:
   core-js: false
   dtrace-provider: false
