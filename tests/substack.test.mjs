@@ -5,6 +5,7 @@ import {
   createSubstackMcpDraft,
   getSubstackPublications,
   substackSite,
+  substackConnectionKey,
   syncSubstackDraft,
 } from '../packages/core/src/platforms/substack.js'
 
@@ -156,6 +157,7 @@ test('shows the signed-in identity on local MD before selecting a publication', 
     assert.fail('Unexpected draft request')
   )
   const local = { ...sender, url: 'http://localhost:5173/' }
+  storage['editor-access:http://localhost:5173'] = true
   const identity = await checkSubstackLogin(local)
   assert.equal(identity.loggedIn, true)
   assert.equal(identity.username, 'draftauthor')
@@ -196,5 +198,27 @@ test('reports a rejected create request with its validation field and does not r
   assert.deepEqual(
     requests.map(({ method }) => method),
     ['GET', 'POST']
+  )
+})
+
+test('keeps publications scoped to each authorized editor and its same-origin frames', async t => {
+  const { storage, requests } = mockSubstack(t, { site }, () =>
+    assert.fail('Unexpected draft request')
+  )
+  const origin = 'http://127.0.0.1:8080'
+  const embedded = { frameId: 1, url: origin + '/md', tab: { id: 7, url: origin + '/dsh' } }
+  assert.equal((await checkSubstackLogin(embedded)).loggedIn, false)
+  storage['editor-access:' + origin] = true
+  assert.equal((await checkSubstackLogin(embedded)).home, undefined)
+  assert.equal((await syncSubstackDraft(content, embedded)).success, false)
+  storage[substackConnectionKey(origin)] = { site }
+  assert.equal((await checkSubstackLogin(embedded)).home, site)
+  const foreign = { ...embedded, tab: { id: 7, url: 'https://md.doocs.org/' } }
+  assert.equal((await checkSubstackLogin(foreign)).loggedIn, false)
+  delete storage['editor-access:' + origin]
+  assert.equal((await syncSubstackDraft(content, embedded)).success, false)
+  assert.deepEqual(
+    requests.map(r => r.method),
+    ['GET', 'GET']
   )
 })

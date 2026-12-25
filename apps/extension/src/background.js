@@ -1,3 +1,7 @@
+import { requestEditorAccess, restoreEditorScripts } from './editor-grant.js'
+import { twitterArticleHtml } from './twitter-article.js'
+import { runDocumentTask } from './document-tasks.js'
+import { isTrustedEditor, isTrustedEditorOrigin } from './editor-trust.js'
 import { logoutConfirmation } from './logout-messages.js'
 import { clearPlatformSession, platformSessions } from './platform-sessions.js'
 import { clearSspaiStorage } from './sspai-storage.js'
@@ -10,7 +14,11 @@ import {
 } from '@cose/core/src/platforms/index.js'
 import { mcpArticleContent, resolveMcpPlatform } from '@cose/core/src/mcp.js'
 import { installMcpBridge } from './mcp-background.js'
-import { checkSubstackLogin, syncSubstackDraft } from '@cose/core/src/platforms/substack.js'
+import {
+  checkSubstackLogin,
+  substackSite,
+  syncSubstackDraft,
+} from '@cose/core/src/platforms/substack.js'
 import { checkHaloLogin, haloSite, syncHaloDraft } from '@cose/core/src/platforms/halo.js'
 import { checkDevtoLogin, syncDevtoDraft } from '@cose/core/src/platforms/devto.js'
 import {
@@ -41,8 +49,9 @@ async function ensureOffscreen() {
     if (!existing) {
       await chrome.offscreen.createDocument({
         url: 'offscreen.html',
-        reasons: ['DOM_SCRAPING', 'IFRAME_SCRIPTING'],
-        justification: 'Check platform sessions and clear site login storage on request',
+        reasons: ['DOM_SCRAPING', 'IFRAME_SCRIPTING', 'DOM_PARSER'],
+        justification:
+          'Sanitize article HTML, check platform sessions and clear login storage on request',
       })
       // Wait for the offscreen document's scripts to load and register listeners.
       // createDocument resolves when the document is created, but scripts may not
@@ -126,6 +135,7 @@ globalThis.__coseOffscreenApiFetch = offscreenApiFetch
  */
 let _offscreenQueue = Promise.resolve()
 function sendOffscreenMessage(msg, timeoutMs = 15000) {
+  if (!chrome.offscreen) return runDocumentTask(msg)
   const p = _offscreenQueue.then(async () => {
     await ensureOffscreen()
     // Race the actual message against a timeout so the queue never gets stuck
@@ -188,7 +198,6 @@ async function detectCto51ViaOffscreen() {
       const result = await sendOffscreenMessage({
         type: 'OFFSCREEN_DETECT_CTO51',
       })
-      console.log('[COSE] 51CTO: Offscreen response:', JSON.stringify(result))
       if (result === undefined || result === null) {
         // No listener responded — offscreen might not be ready
         console.warn('[COSE] 51CTO: Got empty response, offscreen may not be ready')
@@ -222,7 +231,6 @@ async function detectCnblogsViaOffscreen() {
     const result = await sendOffscreenMessage({
       type: 'OFFSCREEN_DETECT_CNBLOGS',
     })
-    console.log('[COSE] Cnblogs: Offscreen response:', JSON.stringify(result))
     return result?.data || null
   } catch (e) {
     console.log('[COSE] Cnblogs offscreen detection failed:', e.message)
@@ -242,7 +250,6 @@ async function detectXiaohongshuViaOffscreen() {
     const result = await sendOffscreenMessage({
       type: 'OFFSCREEN_DETECT_XIAOHONGSHU',
     })
-    console.log('[COSE] Xiaohongshu: Offscreen response:', JSON.stringify(result))
     return result?.data || null
   } catch (e) {
     console.log('[COSE] Xiaohongshu offscreen detection failed:', e.message)
@@ -312,12 +319,12 @@ async function initDynamicRules() {
 }
 
 // 扩展安装/更新/启动时初始化规则
-chrome.runtime.onInstalled.addListener(() => {
+function initializeExtension() {
   initDynamicRules()
-})
-chrome.runtime.onStartup.addListener(() => {
-  initDynamicRules()
-})
+  restoreEditorScripts().catch(console.error)
+}
+chrome.runtime.onInstalled.addListener(initializeExtension)
+chrome.runtime.onStartup.addListener(initializeExtension)
 
 // 当前同步任务的 Tab Group ID
 let currentSyncGroupId = null
@@ -346,6 +353,7 @@ async function getOrCreateSyncGroup(windowId) {
 
 // 将标签添加到同步组
 async function addTabToSyncGroup(tabId, windowId) {
+  if (!chrome.tabs.group || !chrome.tabGroups?.update) return
   try {
     if (currentSyncGroupId === null) {
       // 创建新组
@@ -367,21 +375,31 @@ async function addTabToSyncGroup(tabId, windowId) {
   }
 }
 
-// 登录检测配置
-// 登录检测配置由 import 导入
-
-async function logToStorage(msg, data = null) {
-  try {
-    const timestamp = new Date().toISOString()
-    const logMsg = data ? `${msg} ${JSON.stringify(data)}` : msg
-    const { debug_logs = [] } = await chrome.storage.local.get('debug_logs')
-    debug_logs.push(`[${timestamp}] ${logMsg}`)
-    if (debug_logs.length > 500) debug_logs.shift()
-    await chrome.storage.local.set({ debug_logs })
-  } catch (e) {
-    console.error('Error logging to storage:', e)
+// Both the editor bridge and MCP go through this boundary before a platform
+// can receive HTML. A Chrome service worker must delegate to a DOM context.
+async function prepareArticle(content) {
+  if (!content || typeof content !== 'object') throw new Error('无效的文章内容')
+  for (const key of [
+    'title',
+    'body',
+    'wechatHtml',
+    'markdown',
+    'desc',
+    'thumb',
+    'wordpressSite',
+    'haloSite',
+    'substackSite',
+  ]) {
+    if (content[key] != null && typeof content[key] !== 'string') throw new Error('无效的文章字段')
   }
-  console.log(msg, data || '')
+  const { body, wechatHtml } = content
+  if (!body && !wechatHtml) return content
+  const payload = { body, wechatHtml }
+  const result = await sendOffscreenMessage({ type: 'OFFSCREEN_SANITIZE_ARTICLE', payload })
+  if (typeof result?.body !== 'string' || typeof result.wechatHtml !== 'string') {
+    throw new Error('无法安全处理文章内容')
+  }
+  return { ...content, body: result.body, wechatHtml: result.wechatHtml }
 }
 
 // 消息监听
@@ -393,13 +411,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     (request.type.startsWith('OFFSCREEN_') || request.type.startsWith('MCP_PAIR_'))
   ) {
     return false
-  }
-
-  if (request.type === 'GET_DEBUG_LOGS') {
-    chrome.storage.local.get('debug_logs', result => {
-      sendResponse({ logs: result.debug_logs || [] })
-    })
-    return true
   }
 
   ;(async () => {
@@ -435,7 +446,7 @@ async function syncMcpArticle(article, windowId) {
   ) {
     return { status: 'not_confirmed', message: '草稿标题或正文无效' }
   }
-  const articleContent = mcpArticleContent({ title, markdown, text })
+  const articleContent = await prepareArticle(mcpArticleContent({ title, markdown, text }))
   const draftHandler = Object.hasOwn(MCP_DRAFT_HANDLERS, platform.id)
     ? MCP_DRAFT_HANDLERS[platform.id]
     : null
@@ -462,8 +473,80 @@ async function syncMcpArticle(article, windowId) {
 
 installMcpBridge(syncMcpArticle)
 
+function canCacheAccount(sender, platform) {
+  if (sender.frameId !== 0 || !sender.tab || !sender.url) return false
+  const { protocol, hostname } = new URL(sender.url)
+  const domains = {
+    xiaohongshu: 'xiaohongshu.com',
+    alipayopen: 'alipay.com',
+    huaweicloud: 'huaweicloud.com',
+    huaweidev: 'developer.huawei.com',
+  }
+  if (protocol !== 'https:' || !Object.hasOwn(domains, platform)) return false
+  const domain = domains[platform]
+  return hostname === domain || hostname.endsWith('.' + domain)
+}
+
+const connectionHosts = {
+  CHECK_HALO_HOST: { id: 'halo', name: 'Halo', site: haloSite },
+  CHECK_WORDPRESS_HOST: { id: 'wordpress', name: 'WordPress', site: wordPressSite },
+  CHECK_DEVTO_HOST: { id: 'devto', name: 'DEV.to', site: () => 'https://dev.to/' },
+  CHECK_SUBSTACK_HOST: { id: 'substack', name: 'Substack', site: substackSite },
+}
+
+async function connectionEditor(sender, id) {
+  if (
+    !(sender.frameId > 0) ||
+    !sender.tab?.id ||
+    sender.url?.split('?')[0] !== chrome.runtime.getURL(id + '-connect.html')
+  )
+    return null
+
+  // Firefox may omit the referrer in extension frames. Ask the active bridge
+  // in the top document, never the embedding page, to identify the editor.
+  const origin = await chrome.tabs
+    .sendMessage(sender.tab.id, { type: 'GET_ACTIVE_EDITOR_ORIGIN' }, { frameId: 0 })
+    .catch(() => null)
+  if (sender.tab.url && new URL(sender.tab.url).origin !== origin) return null
+  return (await isTrustedEditorOrigin(origin)) ? origin : null
+}
+
+async function checkConnectionHost(request, sender) {
+  const host = connectionHosts[request.type]
+  const editor = await connectionEditor(sender, host.id)
+  if (!editor || editor !== request.editorOrigin) return { granted: false }
+  const site = host.site(request.site)
+  if (!site) return { granted: false }
+  const granted = await chrome.permissions.contains(wordPressPermission(site))
+  if (!granted) {
+    await chrome.storage.session.set({
+      [wordPressPendingKey(sender.tab.id)]: {
+        platform: host.name,
+        host: new URL(site).hostname,
+        expires: Date.now() + 5 * 60 * 1000,
+      },
+    })
+  }
+  return { granted }
+}
+
 async function handleMessage(request, sender) {
-  console.log(`[COSE] handleMessage received type: ${request.type}`, request)
+  if (sender.id !== chrome.runtime.id) return { error: 'Invalid sender' }
+  if (request.type === 'GRANT_EDITOR_ACCESS') {
+    if (sender.url?.split('?')[0] !== chrome.runtime.getURL('popup.html'))
+      return { error: 'Invalid grant source' }
+    return requestEditorAccess(request.tabId, request.origin)
+  }
+  if (request.type === 'CHECK_EDITOR_ACCESS') return { allowed: await isTrustedEditor(sender) }
+
+  if (request.type === 'GET_CONNECTION_EDITOR') {
+    const host = Object.values(connectionHosts).find(item => item.id === request.platform)
+    return host ? connectionEditor(sender, host.id) : null
+  }
+  if (Object.hasOwn(connectionHosts, request.type)) return checkConnectionHost(request, sender)
+  if (request.type !== 'CACHE_USER_INFO' && !(await isTrustedEditor(sender))) {
+    return { error: 'Editor access denied' }
+  }
   switch (request.type) {
     case 'GET_LOGOUT_PLATFORMS':
       return platformSessions.map(platform => platform.id)
@@ -476,7 +559,7 @@ async function handleMessage(request, sender) {
     }
     case 'CLEAR_PLATFORM_SESSION': {
       const platform = platformSessions.find(item => item.id === request.platformId)
-      if (!platform || !sender.tab) return { status: 'failed' }
+      if (!platform) return { status: 'failed' }
       try {
         const clearStorage = chrome.offscreen
           ? () => sendOffscreenMessage({ type: 'OFFSCREEN_CLEAR_SSPAI_STORAGE' })
@@ -488,60 +571,38 @@ async function handleMessage(request, sender) {
     }
     case 'GET_PLATFORMS':
       return { platforms: PLATFORMS }
-    case 'CHECK_PLATFORM_STATUS':
-      return { status: await checkAllPlatforms(request.platforms || PLATFORMS, sender) }
-    case 'CHECK_PLATFORM_STATUS_PROGRESSIVE':
-      // 渐进式检测：每个平台检测完成后立即返回结果
-      checkAllPlatformsProgressive(request.platforms || PLATFORMS, sender)
-      return { started: true, total: (request.platforms || PLATFORMS).length }
-    case 'CHECK_HALO_HOST':
-    case 'CHECK_WORDPRESS_HOST': {
-      const isHalo = request.type === 'CHECK_HALO_HOST'
-      const setupPage = isHalo ? 'halo-connect.html' : 'wordpress-connect.html'
-      const frameUrl = sender.url && new URL(sender.url)
-      if (
-        !sender.frameId ||
-        !sender.tab?.id ||
-        !frameUrl ||
-        frameUrl.href.split('?')[0] !== chrome.runtime.getURL(setupPage)
-      ) {
-        return { granted: false }
-      }
-      const site = isHalo ? haloSite(request.site) : wordPressSite(request.site)
-      const permission = wordPressPermission(site)
-      const granted = await chrome.permissions.contains(permission)
-      if (!granted) {
-        const key = wordPressPendingKey(sender.tab.id)
-        await chrome.storage.session.set({
-          [key]: {
-            platform: isHalo ? 'Halo' : 'WordPress',
-            host: new URL(site).hostname,
-            expires: Date.now() + 5 * 60 * 1000,
-          },
-        })
-      }
-      return { granted }
+    case 'CHECK_PLATFORM_STATUS': {
+      const platforms = requestedPlatforms(request.platforms)
+      const entries = await Promise.all(
+        platforms.map(async platform => [platform.id, await editorAccount(platform, sender)])
+      )
+      return { status: (await isTrustedEditor(sender)) ? Object.fromEntries(entries) : {} }
+    }
+    case 'CHECK_PLATFORM_STATUS_PROGRESSIVE': {
+      const platforms = requestedPlatforms(request.platforms)
+      if (typeof request.channel !== 'string') return { error: 'Missing channel' }
+      void checkAllPlatformsProgressive(platforms, sender, request.channel)
+      return { started: true, total: platforms.length }
     }
     case 'START_SYNC_BATCH':
       // 开始新的同步批次，重置 tab group
       currentSyncGroupId = null
       return { success: true }
-    case 'SYNC_TO_PLATFORM':
-      if (request.platformId === 'substack') return await syncSubstackDraft(request.content, sender)
-      if (request.platformId === 'devto') return await syncDevtoDraft(request.content, sender)
-      if (request.platformId === 'halo') return await syncHaloDraft(request.content, sender)
-      if (request.platformId === 'wordpress')
-        return await syncWordPressDraft(request.content, sender)
-      return await syncToPlatform(request.platformId, request.content)
+    case 'SYNC_TO_PLATFORM': {
+      const content = await prepareArticle(request.content)
+      if (!(await isTrustedEditor(sender))) return { error: 'Editor access denied' }
+      if (request.platformId === 'substack') return await syncSubstackDraft(content, sender)
+      if (request.platformId === 'devto') return await syncDevtoDraft(content, sender)
+      if (request.platformId === 'halo') return await syncHaloDraft(content, sender)
+      if (request.platformId === 'wordpress') return await syncWordPressDraft(content, sender)
+      return await syncToPlatform(request.platformId, content)
+    }
     case 'CACHE_USER_INFO':
-      // 缓存用户信息
+      if (!canCacheAccount(sender, request.platform)) return { success: false }
       if (request.platform === 'xiaohongshu' && request.userInfo) {
         await chrome.storage.local.set({ xiaohongshu_user: request.userInfo })
-        console.log('[COSE] 小红书用户信息已缓存:', request.userInfo.username)
       } else if (request.platform === 'alipayopen' && request.userInfo) {
-        const host = sender.url && URL.canParse(sender.url) ? new URL(sender.url).hostname : ''
-        if (host === 'alipay.com' || host.endsWith('.alipay.com'))
-          await cacheAlipayUser(request.userInfo)
+        await cacheAlipayUser(request.userInfo)
       } else if (request.platform === 'huaweicloud' && request.userInfo) {
         const hwcInfo = { ...request.userInfo }
         if (hwcInfo.avatar && hwcInfo.avatar.startsWith('http')) {
@@ -551,7 +612,6 @@ async function handleMessage(request, sender) {
           )
         }
         await chrome.storage.local.set({ huaweicloud_user: hwcInfo })
-        console.log('[COSE] 华为云用户信息已缓存:', hwcInfo.username)
       } else if (request.platform === 'huaweidev' && request.userInfo) {
         const hwdInfo = { ...request.userInfo }
         if (hwdInfo.avatar && hwdInfo.avatar.startsWith('http')) {
@@ -561,7 +621,6 @@ async function handleMessage(request, sender) {
           )
         }
         await chrome.storage.local.set({ huaweidev_user: hwdInfo })
-        console.log('[COSE] 华为开发者用户信息已缓存:', hwdInfo.username)
       }
       return { success: true }
     default:
@@ -569,117 +628,61 @@ async function handleMessage(request, sender) {
   }
 }
 
-// 检查所有平台登录状态
-async function checkAllPlatforms(platforms, sender) {
-  const status = {}
-  try {
-    // 过滤掉无效的平台配置
-    const validPlatforms = (platforms || []).filter(p => p && p.id)
-    const results = await Promise.allSettled(
-      validPlatforms.map(async platform => {
-        try {
-          const result = await checkPlatformLogin(platform, sender)
-          return { id: platform.id, result }
-        } catch (e) {
-          return { id: platform.id, result: { loggedIn: false, error: e.message } }
-        }
-      })
-    )
-    results.forEach(res => {
-      if (res.status === 'fulfilled' && res.value?.id) {
-        status[res.value.id] = res.value.result
-      }
-    })
-  } catch (e) {
-    console.error('[COSE] 检查平台状态失败:', e)
-  }
-  return status
+function requestedPlatforms(requested) {
+  if (requested == null) return PLATFORMS
+  if (!Array.isArray(requested)) return []
+  const ids = new Set(requested.map(item => item?.id))
+  return PLATFORMS.filter(platform => ids.has(platform.id))
 }
 
-// 渐进式检查所有平台登录状态（每个平台完成后立即返回结果）
-async function checkAllPlatformsProgressive(platforms, sender) {
-  const tabId = sender.tab?.id
-  const validPlatforms = (platforms || []).filter(p => p && p.id)
-  let completed = 0
-  const total = validPlatforms.length
-
-  // 并行检查所有平台，每个完成后立即发送结果
-  const promises = validPlatforms.map(async platform => {
-    try {
-      const result = await checkPlatformLogin(platform, sender)
-      completed++
-
-      // 通过 content script 发送单个平台结果回页面
-      if (tabId) {
-        try {
-          const update = {
-            type: 'PLATFORM_STATUS_UPDATE',
-            platformId: platform.id,
-            platform,
-            result,
-            completed,
-            total,
-          }
-          await chrome.tabs.sendMessage(tabId, update, {
-            frameId: sender.frameId,
-            ...(sender.documentId && { documentId: sender.documentId }),
-          })
-        } catch (e) {
-          console.log('[COSE] 发送平台状态更新失败:', platform.id, e.message)
-        }
+async function editorAccount(platform, sender) {
+  try {
+    const result = await checkPlatformLogin(platform, sender)
+    const account = { loggedIn: Boolean(result.loggedIn) }
+    if (result.accountClosed) account.accountClosed = true
+    if (account.loggedIn) {
+      for (const key of ['username', 'avatar', 'home']) {
+        if (typeof result[key] === 'string') account[key] = result[key]
       }
-
-      return { id: platform.id, result }
-    } catch (e) {
-      completed++
-      const errorResult = { loggedIn: false, error: e.message }
-
-      if (tabId) {
-        try {
-          await chrome.tabs.sendMessage(
-            tabId,
-            {
-              type: 'PLATFORM_STATUS_UPDATE',
-              platformId: platform.id,
-              platform: platform,
-              result: errorResult,
-              completed: completed,
-              total: total,
-            },
-            {
-              frameId: sender.frameId,
-              ...(sender.documentId && { documentId: sender.documentId }),
-            }
-          )
-        } catch (e2) {
-          console.log('[COSE] 发送平台状态更新失败:', platform.id, e2.message)
-        }
-      }
-
-      return { id: platform.id, result: errorResult }
     }
-  })
+    return account
+  } catch {
+    return { loggedIn: false }
+  }
+}
 
-  // 等待所有完成后发送完成消息
-  await Promise.allSettled(promises)
-
-  if (tabId) {
+async function checkAllPlatformsProgressive(platforms, sender, channel) {
+  const editorOrigin = new URL(sender.url).origin
+  const total = platforms.length
+  let completed = 0
+  async function sendUpdate(message) {
     try {
+      if (!(await isTrustedEditor(sender))) return
       await chrome.tabs.sendMessage(
-        tabId,
-        {
-          type: 'PLATFORM_STATUS_COMPLETE',
-          total: total,
-        },
+        sender.tab.id,
+        { ...message, editorOrigin, channel, total },
         {
           frameId: sender.frameId,
           ...(sender.documentId && { documentId: sender.documentId }),
         }
       )
-    } catch (e) {
-      console.log('[COSE] 发送完成消息失败:', e.message)
+    } catch {
+      // The requesting document may have navigated away or closed.
     }
   }
+  await Promise.allSettled(
+    platforms.map(async platform => {
+      const result = await editorAccount(platform, sender)
+      await sendUpdate({
+        type: 'PLATFORM_STATUS_UPDATE',
+        platformId: platform.id,
+        platform,
+        result,
+        completed: ++completed,
+      })
+    })
+  )
+  await sendUpdate({ type: 'PLATFORM_STATUS_COMPLETE' })
 }
 
 import { detectUser } from '@cose/detection'
@@ -716,67 +719,6 @@ async function checkPlatformLogin(platform, sender) {
   }
   return await detectUser(platform.id)
 }
-async function pasteWithDebugger(tabId) {
-  const debuggee = { tabId }
-
-  try {
-    // 附加调试器
-    await chrome.debugger.attach(debuggee, '1.3')
-    console.log('[COSE] Debugger attached')
-
-    // 发送 Ctrl/Cmd 按下
-    await chrome.debugger.sendCommand(debuggee, 'Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      modifiers: 2, // Ctrl
-      windowsVirtualKeyCode: 17,
-      code: 'ControlLeft',
-      key: 'Control',
-    })
-
-    // 发送 V 按下（带 Ctrl 修饰符）
-    await chrome.debugger.sendCommand(debuggee, 'Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      modifiers: 2, // Ctrl
-      windowsVirtualKeyCode: 86,
-      code: 'KeyV',
-      key: 'v',
-    })
-
-    // 发送 V 释放
-    await chrome.debugger.sendCommand(debuggee, 'Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      modifiers: 2,
-      windowsVirtualKeyCode: 86,
-      code: 'KeyV',
-      key: 'v',
-    })
-
-    // 发送 Ctrl 释放
-    await chrome.debugger.sendCommand(debuggee, 'Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      modifiers: 0,
-      windowsVirtualKeyCode: 17,
-      code: 'ControlLeft',
-      key: 'Control',
-    })
-
-    console.log('[COSE] Paste command sent via debugger')
-
-    // 等待粘贴完成
-    await new Promise(resolve => setTimeout(resolve, 1000))
-  } catch (error) {
-    console.error('[COSE] Debugger paste failed:', error)
-  } finally {
-    // 分离调试器
-    try {
-      await chrome.debugger.detach(debuggee)
-      console.log('[COSE] Debugger detached')
-    } catch (e) {
-      // 忽略分离错误
-    }
-  }
-}
-
 const rednoteDraftSaves = new Map()
 
 async function syncRednoteDraft(platform, content, openTab, groupTab) {
@@ -1081,7 +1023,7 @@ async function syncToPlatform(platformId, content, windowId) {
                 contentEditor.textContent.includes('请输入正文') ||
                 contentEditor.textContent.includes('写点什么')
               ) {
-                contentEditor.innerHTML = ''
+                contentEditor.replaceChildren()
               }
 
               // 使用 ClipboardEvent + DataTransfer 注入 HTML
@@ -1104,9 +1046,10 @@ async function syncToPlatform(platformId, content, windowId) {
               // 验证内容是否注入成功
               const wordCount = contentEditor.textContent?.length || 0
               if (wordCount === 0) {
-                // 备用方案：直接设置 innerHTML
+                // Fallback for editors that do not handle synthetic paste.
                 console.log('[COSE] paste 事件未生效，尝试备用方案')
-                contentEditor.innerHTML = htmlBody
+                const parsed = new DOMParser().parseFromString(htmlBody, 'text/html')
+                contentEditor.replaceChildren(...parsed.body.childNodes)
               }
 
               return { success: true, method: 'paste-html', length: htmlBody.length }
@@ -1129,6 +1072,13 @@ async function syncToPlatform(platformId, content, windowId) {
 
       return { success: true, message: '已同步到小红书', tabId: tab.id }
     } else if (platformId === 'twitter') {
+      const { markdown: markdownContent, tables } = prepareTwitterTables(
+        content.markdown || content.body || ''
+      )
+      const { body: articleHtml } = await prepareArticle({
+        body: twitterArticleHtml(markdownContent),
+      })
+      if (!articleHtml.trim()) return { success: false, message: '没有可同步的正文' }
       // Keep X in the foreground until the editor has accepted the draft.
       const [currentTab] = await chrome.tabs.query({
         active: true,
@@ -1195,12 +1145,9 @@ async function syncToPlatform(platformId, content, windowId) {
         await restorePreviousTab()
         throw error
       })
-      const { markdown: markdownContent, tables } = prepareTwitterTables(
-        content.markdown || content.body || ''
-      )
       const fillRequest = chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        func: async (title, markdown) => {
+        func: async (title, html) => {
           const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
           async function waitFor(predicate, timeout) {
             const deadline = Date.now() + timeout
@@ -1210,197 +1157,6 @@ async function syncToPlatform(platformId, content, windowId) {
               await sleep(200)
             } while (Date.now() < deadline)
             return null
-          }
-
-          // ========== 内置 Markdown 解析器（支持代码块和公式）==========
-          // 使用占位符保护机制，避免正则冲突
-          // 代码块使用样式化 HTML，公式使用 CodeCogs API 渲染为图片
-          function parseMarkdownToHtml(md) {
-            if (!md) return ''
-
-            // 存储需要保护的内容
-            const codeBlocks = []
-            const inlineCodes = []
-            const blockFormulas = []
-            const inlineFormulas = []
-
-            let html = md
-
-            // ========== 第一阶段：提取并保护特殊内容 ==========
-
-            // 1. 提取代码块 ```...```
-            html = html.replace(/```(\w*)\n?([\s\S]*?)```/g, (match, lang, code) => {
-              const index = codeBlocks.length
-              codeBlocks.push({ lang: lang || '', code: code })
-              return `__CODE_BLOCK_${index}__`
-            })
-
-            // 2. 提取行内代码 `...`
-            html = html.replace(/`([^`\n]+)`/g, (match, code) => {
-              const index = inlineCodes.length
-              inlineCodes.push(code)
-              return `__INLINE_CODE_${index}__`
-            })
-
-            // 3. 提取块级公式 $$...$$
-            html = html.replace(/\$\$([\s\S]+?)\$\$/g, (match, formula) => {
-              const index = blockFormulas.length
-              blockFormulas.push(formula.trim())
-              return `__BLOCK_FORMULA_${index}__`
-            })
-
-            // 4. 提取行内公式 $...$
-            html = html.replace(/\$([^\$\n]+)\$/g, (match, formula) => {
-              const index = inlineFormulas.length
-              inlineFormulas.push(formula.trim())
-              return `__INLINE_FORMULA_${index}__`
-            })
-
-            // ========== 第二阶段：处理标准 Markdown 语法 ==========
-
-            // 处理标题
-            html = html.replace(/^#### (.+)$/gm, '<h3>$1</h3>')
-            html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>')
-            html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>')
-            html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>')
-
-            // 处理引用块
-            html = html.replace(/^> (.+)$/gm, '<blockquote>$1</blockquote>')
-
-            // 处理水平分割线
-            // 注意: X Articles 忽略 <hr> 标签，需要通过 Insert > Divider 菜单插入
-            // 自动同步无法使用菜单，这里保留 hr 但用户可能需要手动调整
-            // 或者可以考虑用视觉分隔符如 --- 文本替代
-            html = html.replace(/^---$/gm, '<p>---</p>')
-            html = html.replace(/^\*\*\*$/gm, '<p>***</p>')
-
-            // 处理图片
-            html = html.replace(
-              /!\[([^\]]*)\]\(([^)]+)\)/g,
-              '<img src="$2" alt="$1" style="max-width: 100%;" />'
-            )
-
-            // 处理链接
-            html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>')
-
-            // 处理粗体、斜体、删除线
-            html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-            html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>')
-            html = html.replace(/~~([^~]+)~~/g, '<s>$1</s>')
-
-            // ========== 第三阶段：恢复保护的内容 ==========
-
-            // 恢复代码块 - X Articles 不支持 <pre><code>，转换为 blockquote
-            // 参考 x-article-publisher skill 的实现
-            codeBlocks.forEach((block, index) => {
-              const escapedCode = block.code
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#039;')
-
-              // 将代码行用 <br> 连接，包装在 blockquote 中
-              // X Articles 原生支持 blockquote，这是最可靠的代码块显示方式
-              const lines = escapedCode.split('\n').filter(line => line.trim())
-              const formattedCode = lines.join('<br>')
-              const langPrefix = block.lang ? `<strong>${block.lang}</strong><br>` : ''
-              const codeHtml = `<blockquote>${langPrefix}${formattedCode}</blockquote>`
-
-              html = html.replace(`__CODE_BLOCK_${index}__`, codeHtml)
-            })
-
-            // 恢复行内代码 - X Articles 对 inline style 支持有限
-            // 使用简单的 <code> 标签，依赖平台默认样式
-            inlineCodes.forEach((code, index) => {
-              const escapedCode = code
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-              // 简化为纯 code 标签，X Articles 会应用默认样式
-              const codeHtml = `<code>${escapedCode}</code>`
-
-              html = html.replace(`__INLINE_CODE_${index}__`, codeHtml)
-            })
-
-            // 恢复块级公式（使用 CodeCogs API 渲染为图片）
-            blockFormulas.forEach((formula, index) => {
-              const encodedFormula = encodeURIComponent(formula)
-              const formulaHtml = `<div style="text-align: center; margin: 16px 0;"><img src="https://latex.codecogs.com/svg.image?${encodedFormula}" alt="${formula.replace(/"/g, '&quot;')}" style="max-width: 100%;" /></div>`
-
-              html = html.replace(`__BLOCK_FORMULA_${index}__`, formulaHtml)
-            })
-
-            // 恢复行内公式
-            inlineFormulas.forEach((formula, index) => {
-              const encodedFormula = encodeURIComponent(formula)
-              const formulaHtml = `<img src="https://latex.codecogs.com/svg.image?${encodedFormula}" alt="${formula.replace(/"/g, '&quot;')}" style="vertical-align: middle;" />`
-
-              html = html.replace(`__INLINE_FORMULA_${index}__`, formulaHtml)
-            })
-
-            // ========== 第四阶段：处理列表和段落 ==========
-
-            // 处理无序列表项
-            html = html.replace(/^[\*\-\+] (.+)$/gm, '<li>$1</li>')
-
-            // 处理有序列表项
-            html = html.replace(/^\d+[\.\)] (.+)$/gm, '<li>$1</li>')
-
-            // 将连续的 <li> 包装成 <ul>
-            html = html.replace(/(<li>[\s\S]*?<\/li>\n?)+/g, match => {
-              return `<ul>${match}</ul>`
-            })
-
-            // 处理段落
-            const lines = html.split('\n')
-            const result = []
-            let paragraphLines = []
-
-            const isBlockElement = line => {
-              const trimmed = line.trim()
-              return (
-                !trimmed ||
-                trimmed.startsWith('<h') ||
-                trimmed.startsWith('<pre') ||
-                trimmed.startsWith('<blockquote') ||
-                trimmed.startsWith('<ul') ||
-                trimmed.startsWith('<ol') ||
-                trimmed.startsWith('<hr') ||
-                trimmed.startsWith('<div') ||
-                trimmed.startsWith('<li') ||
-                trimmed.startsWith('<img') ||
-                trimmed.startsWith('</ul') ||
-                trimmed.startsWith('</ol')
-              )
-            }
-
-            const flushParagraph = () => {
-              if (paragraphLines.length > 0) {
-                result.push(`<p>${paragraphLines.join('<br />')}</p>`)
-                paragraphLines = []
-              }
-            }
-
-            for (const line of lines) {
-              const trimmed = line.trim()
-
-              if (!trimmed) {
-                flushParagraph()
-                continue
-              }
-
-              if (isBlockElement(line)) {
-                flushParagraph()
-                result.push(trimmed)
-              } else {
-                paragraphLines.push(trimmed)
-              }
-            }
-
-            flushParagraph()
-
-            return result.join('\n')
           }
 
           const titleSelector =
@@ -1413,9 +1169,6 @@ async function syncToPlatform(platformId, content, windowId) {
             )
 
           try {
-            const html = parseMarkdownToHtml(markdown)
-            if (!html.trim()) return { success: false, error: '没有可同步的正文' }
-
             const fields = await waitFor(() => {
               const titleInput = Array.from(document.querySelectorAll(titleSelector)).find(
                 input =>
@@ -1474,7 +1227,7 @@ async function syncToPlatform(platformId, content, windowId) {
             return { success: false, error: error.message }
           }
         },
-        args: [content.title, markdownContent],
+        args: [content.title, articleHtml],
         world: 'MAIN',
       })
       const [fill] = await fillRequest
@@ -1707,7 +1460,7 @@ async function syncToPlatform(platformId, content, windowId) {
 
       return { success: true, message: '已同步到支付宝开放平台', tabId: tab.id }
     } else [DISABLED] */
-    if (platformId !== 'wechat' && !tab) {
+    if (!tab) {
       // 其他平台（排除微信，因为微信在上面已经处理）
       let targetUrl = platform.publishUrl
 
@@ -1727,176 +1480,6 @@ async function syncToPlatform(platformId, content, windowId) {
       tab = await openTab({ url: targetUrl, active: false })
       await groupTab(tab.id, tab.windowId)
       await waitForTab(tab.id)
-    }
-
-    // 微信公众号：直接注入 HTML 到编辑器
-    if (platformId === 'wechat') {
-      // 使用剪贴板 HTML（带完整样式）或降级到 body
-      const htmlContent = content.wechatHtml || content.body
-      console.log('[COSE] 微信 HTML 内容长度:', htmlContent?.length || 0)
-
-      // 等待额外时间确保编辑器完全加载
-      await new Promise(resolve => setTimeout(resolve, 2000))
-
-      // 等待编辑器就绪并注入内容
-      console.log('[COSE] 开始注入微信内容...')
-      console.log('[COSE] 目标 tab ID:', tab.id)
-
-      let result
-      try {
-        result = await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          func: async (title, htmlBody) => {
-            // 等待元素出现的工具函数
-            const waitForElement = (selector, timeout = 15000) => {
-              return new Promise(resolve => {
-                const el = document.querySelector(selector)
-                if (el) return resolve(el)
-
-                const observer = new MutationObserver(() => {
-                  const el = document.querySelector(selector)
-                  if (el) {
-                    observer.disconnect()
-                    resolve(el)
-                  }
-                })
-                observer.observe(document.body, { childList: true, subtree: true })
-
-                setTimeout(() => {
-                  observer.disconnect()
-                  resolve(document.querySelector(selector))
-                }, timeout)
-              })
-            }
-
-            try {
-              // 等待编辑器加载完成
-              const editor = await waitForElement('.ProseMirror')
-              if (!editor) {
-                return { success: false, error: '未找到编辑器' }
-              }
-
-              // 等待标题输入框
-              const titleInput = await waitForElement('#title')
-
-              // 填充标题
-              if (titleInput && title) {
-                titleInput.focus()
-                // 使用 native setter 确保 React/Vue 等框架能检测到变化
-                const nativeSetter = Object.getOwnPropertyDescriptor(
-                  window.HTMLTextAreaElement.prototype,
-                  'value'
-                )?.set
-                if (nativeSetter) {
-                  nativeSetter.call(titleInput, title)
-                } else {
-                  titleInput.value = title
-                }
-                titleInput.dispatchEvent(new Event('input', { bubbles: true }))
-                titleInput.dispatchEvent(new Event('change', { bubbles: true }))
-                console.log('[COSE] 微信标题已填充:', title)
-              }
-
-              // 稍等一下让标题生效
-              await new Promise(r => setTimeout(r, 300))
-
-              // 填充正文内容
-              if (editor && htmlBody) {
-                editor.focus()
-
-                // 清空现有占位符内容
-                if (editor.textContent.includes('从这里开始写正文')) {
-                  editor.innerHTML = ''
-                }
-
-                // 使用 ClipboardEvent + DataTransfer 注入 HTML
-                const dt = new DataTransfer()
-                dt.setData('text/html', htmlBody)
-                dt.setData('text/plain', htmlBody.replace(/<[^>]*>/g, ''))
-
-                const pasteEvent = new ClipboardEvent('paste', {
-                  bubbles: true,
-                  cancelable: true,
-                  clipboardData: dt,
-                })
-
-                editor.dispatchEvent(pasteEvent)
-                console.log('[COSE] 微信内容已通过 paste 事件注入')
-
-                // 等待内容渲染
-                await new Promise(r => setTimeout(r, 500))
-
-                // 验证内容是否注入成功
-                const wordCount = editor.textContent?.length || 0
-                if (wordCount === 0) {
-                  // 备用方案：直接设置 innerHTML
-                  console.log('[COSE] paste 事件未生效，尝试备用方案')
-                  editor.innerHTML = htmlBody
-                  editor.dispatchEvent(new Event('input', { bubbles: true }))
-                }
-
-                return {
-                  success: true,
-                  wordCount: editor.textContent?.length || 0,
-                  titleFilled: titleInput?.value === title,
-                }
-              }
-
-              return { success: false, error: '内容为空' }
-            } catch (err) {
-              return { success: false, error: err.message }
-            }
-          },
-          args: [content.title, htmlContent],
-          world: 'MAIN',
-        })
-      } catch (e) {
-        console.error('[COSE] executeScript 执行失败:', e)
-        return { success: false, message: '脚本执行失败: ' + e.message, tabId: tab.id }
-      }
-
-      console.log('[COSE] executeScript 返回数组长度:', result?.length)
-      console.log('[COSE] executeScript 完整返回:', JSON.stringify(result, null, 2))
-
-      if (!result || result.length === 0) {
-        console.error('[COSE] executeScript 返回空数组')
-        return { success: false, message: '脚本执行失败：无返回值', tabId: tab.id }
-      }
-
-      const fillResult = result[0].result
-      console.log('[COSE] 微信填充结果:', JSON.stringify(fillResult, null, 2))
-
-      // 检查 result 结构
-      if (!result || !result[0]) {
-        console.error('[COSE] executeScript 没有返回有效结果')
-        return { success: false, message: '内容注入失败：脚本执行无返回值', tabId: tab.id }
-      }
-
-      if (!fillResult?.success) {
-        console.error('[COSE] 微信内容填充失败:', fillResult?.error)
-        console.error('[COSE] 完整 result 对象:', result)
-        return { success: false, message: fillResult?.error || '内容填充失败', tabId: tab.id }
-      }
-
-      console.log('[COSE] 微信内容填充成功，字数:', fillResult.wordCount)
-
-      // 等待内容稳定后，点击保存为草稿按钮
-      await new Promise(resolve => setTimeout(resolve, 1000))
-      await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: () => {
-          const saveDraftBtn = Array.from(document.querySelectorAll('button')).find(b =>
-            b.textContent.includes('保存为草稿')
-          )
-          if (saveDraftBtn) {
-            saveDraftBtn.click()
-            console.log('[COSE] 已点击保存为草稿')
-          }
-        },
-        world: 'MAIN',
-      })
-
-      return { success: true, message: '已同步并保存为草稿', tabId: tab.id }
     }
 
     // 抖音：使用剪贴板 HTML 粘贴到编辑器（类似微信公众号）
@@ -1966,7 +1549,7 @@ async function syncToPlatform(platformId, content, windowId) {
                 editor.focus()
 
                 // 清空现有内容
-                editor.innerHTML = ''
+                editor.replaceChildren()
 
                 // 使用 ClipboardEvent + DataTransfer 注入 HTML
                 const dt = new DataTransfer()
@@ -1985,9 +1568,10 @@ async function syncToPlatform(platformId, content, windowId) {
                 // 立即验证内容是否注入成功
                 const wordCount = editor.textContent?.length || 0
                 if (wordCount === 0) {
-                  // 备用方案：直接设置 innerHTML
+                  // Fallback for editors that do not handle synthetic paste.
                   console.log('[COSE] paste 事件未生效，尝试备用方案')
-                  editor.innerHTML = htmlBody
+                  const parsed = new DOMParser().parseFromString(htmlBody, 'text/html')
+                  editor.replaceChildren(...parsed.body.childNodes)
                   editor.dispatchEvent(new Event('input', { bubbles: true }))
                 }
 
@@ -2059,7 +1643,7 @@ async function syncToPlatform(platformId, content, windowId) {
             editor.focus()
 
             // 清空现有内容
-            editor.innerHTML = ''
+            editor.replaceChildren()
 
             // 使用 DataTransfer 触发 paste 事件
             const dt = new DataTransfer()
@@ -2114,7 +1698,8 @@ async function syncToPlatform(platformId, content, windowId) {
           // 填充内容 - 微博使用 ProseMirror/TipTap 编辑器
           const editor = document.querySelector('.ProseMirror')
           if (editor && htmlBody) {
-            editor.innerHTML = htmlBody
+            const parsed = new DOMParser().parseFromString(htmlBody, 'text/html')
+            editor.replaceChildren(...parsed.body.childNodes)
             editor.dispatchEvent(new Event('input', { bubbles: true }))
             console.log('[COSE] 微博头条内容填充成功')
             return { success: true }
@@ -2776,10 +2361,13 @@ async function syncToPlatform(platformId, content, windowId) {
 
           if (titleEditor && title) {
             titleEditor.focus()
-            titleEditor.innerHTML = ''
+            titleEditor.replaceChildren()
             document.execCommand('insertText', false, title)
             if (!titleEditor.textContent) {
-              titleEditor.innerHTML = `<p dir="auto">${title}</p>`
+              const paragraph = document.createElement('p')
+              paragraph.dir = 'auto'
+              paragraph.textContent = title
+              titleEditor.replaceChildren(paragraph)
             }
             titleEditor.dispatchEvent(new Event('input', { bubbles: true }))
             console.log('[COSE] 百家号标题已填充')
@@ -2793,21 +2381,8 @@ async function syncToPlatform(platformId, content, windowId) {
                 const editor = window.UE_V2.instants.ueditorInstant0
 
                 // 提取原始 HTML 中的公式（包含完整 SVG）
-                const tempDiv = document.createElement('div')
-                tempDiv.innerHTML = htmlBody
-                const originalFormulas = []
-                tempDiv
-                  .querySelectorAll('.katex-inline, .katex-block, section.katex-block')
-                  .forEach((formula, index) => {
-                    const svg = formula.querySelector('svg')
-                    if (svg && svg.innerHTML) {
-                      originalFormulas.push({
-                        index,
-                        className: formula.className,
-                        fullHtml: formula.outerHTML,
-                      })
-                    }
-                  })
+                const parsed = new DOMParser().parseFromString(htmlBody, 'text/html')
+                const originalFormulas = parsed.querySelectorAll('.katex-inline, .katex-block')
                 console.log('[COSE] 百家号提取到', originalFormulas.length, '个公式')
 
                 // 先用 setContent 设置内容（公式 SVG 会被过滤）
@@ -2825,14 +2400,8 @@ async function syncToPlatform(platformId, content, windowId) {
 
                       emptyFormulas.forEach((emptyFormula, index) => {
                         const original = originalFormulas[index]
-                        if (original) {
-                          // 创建新元素并替换
-                          const newElement = document.createElement('div')
-                          newElement.innerHTML = original.fullHtml
-                          const newFormula = newElement.firstElementChild
-                          if (newFormula && emptyFormula.parentNode) {
-                            emptyFormula.parentNode.replaceChild(newFormula, emptyFormula)
-                          }
+                        if (original?.querySelector('svg')) {
+                          emptyFormula.replaceWith(iframeDoc.importNode(original, true))
                         }
                       })
 
@@ -3028,7 +2597,7 @@ async function syncToPlatform(platformId, content, windowId) {
               editor.focus()
 
               // 清空现有内容
-              editor.innerHTML = ''
+              editor.replaceChildren()
 
               // 使用 ClipboardEvent + DataTransfer 注入 HTML
               const dt = new DataTransfer()
@@ -3050,9 +2619,10 @@ async function syncToPlatform(platformId, content, windowId) {
               // 验证内容是否注入成功
               const wordCount = editor.textContent?.length || 0
               if (wordCount === 0) {
-                // 备用方案：直接设置 innerHTML
+                // Fallback for editors that do not handle synthetic paste.
                 console.log('[COSE] paste 事件未生效，尝试备用方案')
-                editor.innerHTML = htmlBody
+                const parsed = new DOMParser().parseFromString(htmlBody, 'text/html')
+                editor.replaceChildren(...parsed.body.childNodes)
                 editor.dispatchEvent(new Event('input', { bubbles: true }))
               }
 
@@ -3456,7 +3026,7 @@ function fillContentOnPage(content, platformId) {
       el.dispatchEvent(new Event('input', { bubbles: true }))
       el.dispatchEvent(new Event('change', { bubbles: true }))
     } else if (el.contentEditable === 'true') {
-      el.innerHTML = value.replace(/\n/g, '<br>')
+      el.innerText = value
       el.dispatchEvent(new Event('input', { bubbles: true }))
     }
   }
@@ -3469,42 +3039,6 @@ function fillContentOnPage(content, platformId) {
     // 知乎专栏 - 由 syncToPlatform 单独处理（使用导入文档功能）
     if (host.includes('zhihu.com')) {
       console.log('[COSE] 知乎由导入文档功能处理')
-    }
-    // 今日头条
-    else if (host.includes('toutiao.com')) {
-      // 填充标题 - 头条使用 textarea
-      const titleInput = await waitFor('textarea[placeholder*="标题"]')
-      if (titleInput) {
-        titleInput.focus()
-        // 模拟用户输入
-        const nativeSetter = Object.getOwnPropertyDescriptor(
-          window.HTMLTextAreaElement.prototype,
-          'value'
-        ).set
-        nativeSetter.call(titleInput, title)
-        titleInput.dispatchEvent(
-          new InputEvent('input', { bubbles: true, data: title, inputType: 'insertText' })
-        )
-        titleInput.dispatchEvent(new Event('change', { bubbles: true }))
-        titleInput.dispatchEvent(new Event('blur', { bubbles: true }))
-        console.log('[COSE] 头条标题填充成功:', title)
-      } else {
-        console.log('[COSE] 头条未找到标题输入框')
-      }
-
-      // 等待编辑器加载
-      await new Promise(resolve => setTimeout(resolve, 500))
-
-      // 头条使用 ProseMirror 富文本编辑器
-      const editor = document.querySelector('.ProseMirror')
-      if (editor) {
-        editor.focus()
-        editor.innerHTML = body || contentToFill.replace(/\n/g, '<br>')
-        editor.dispatchEvent(new InputEvent('input', { bubbles: true }))
-        console.log('[COSE] 头条内容填充成功')
-      } else {
-        console.log('[COSE] 头条未找到编辑器')
-      }
     }
     // 思否 SegmentFault
     else if (host.includes('segmentfault.com')) {
@@ -3666,76 +3200,27 @@ function fillContentOnPage(content, platformId) {
         console.log('[COSE] InfoQ 未找到标题输入框')
       }
 
-      // InfoQ 使用 Vue 编辑器，需要在主世界执行才能访问 __vue__
-      // 通过注入 script 标签的方式在主世界执行
-      // 使用 ProseMirror view + 剪贴板粘贴方式填充内容
-      const script = document.createElement('script')
-      script.textContent = `
-        (async function() {
-          const content = ${JSON.stringify(contentToFill)};
-          
-          // 等待编辑器完全初始化的函数
-          const waitForEditor = () => {
-            return new Promise((resolve) => {
-              let attempts = 0;
-              const maxAttempts = 30; // 最多等待 15 秒
-              
-              const check = () => {
-                attempts++;
-                const gkEditor = document.querySelector('.gk-editor');
-                if (gkEditor && gkEditor.__vue__) {
-                  const vm = gkEditor.__vue__;
-                  const api = vm.editorAPI;
-                  // 检查 ProseMirror view 是否就绪
-                  if (api && api.editor && api.editor.view) {
-                    resolve(api.editor.view);
-                    return;
-                  }
-                }
-                if (attempts < maxAttempts) {
-                  setTimeout(check, 500);
-                } else {
-                  resolve(null);
-                }
-              };
-              check();
-            });
-          };
-          
-          const view = await waitForEditor();
-          if (!view) {
-            console.log('[COSE] InfoQ 编辑器初始化超时');
-            return;
-          }
-          
-          try {
-            // 清空编辑器现有内容
-            const state = view.state;
-            const tr = state.tr.delete(0, state.doc.content.size);
-            view.dispatch(tr);
-            
-            // 聚焦编辑器
-            view.focus();
-            
-            // 使用剪贴板粘贴方式插入内容（会自动解析 Markdown）
-            const clipboardData = new DataTransfer();
-            clipboardData.setData('text/plain', content);
-            
-            const pasteEvent = new ClipboardEvent('paste', {
+      // fillContentOnPage already runs in the main world.
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const view = document.querySelector('.gk-editor')?.__vue__?.editorAPI?.editor?.view
+        if (view) {
+          const state = view.state
+          view.dispatch(state.tr.delete(0, state.doc.content.size))
+          view.focus()
+          const clipboardData = new DataTransfer()
+          clipboardData.setData('text/plain', contentToFill)
+          view.dom.dispatchEvent(
+            new ClipboardEvent('paste', {
               bubbles: true,
               cancelable: true,
-              clipboardData: clipboardData
-            });
-            
-            view.dom.dispatchEvent(pasteEvent);
-            console.log('[COSE] InfoQ 内容填充成功');
-          } catch (e) {
-            console.log('[COSE] InfoQ 内容填充失败:', e.message);
-          }
-        })();
-      `
-      document.head.appendChild(script)
-      script.remove()
+              clipboardData,
+            })
+          )
+          return
+        }
+        await new Promise(resolve => setTimeout(resolve, 500))
+      }
+      console.log('[COSE] InfoQ 编辑器初始化超时')
     }
     // 简书
     else if (host.includes('jianshu.com')) {

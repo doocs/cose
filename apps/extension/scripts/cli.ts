@@ -12,8 +12,7 @@ const rootDir = path.join(dirname, '..')
 const packageJsonPath = path.join(rootDir, 'package.json')
 const packageJson = JSON.parse(await fs.readFile(packageJsonPath, 'utf8'))
 
-// Firefox background uses scripts array, Chrome uses service_worker
-interface FirefoxBackgroundOptions {
+interface DocumentBackgroundOptions {
   scripts: string[]
   type: 'module'
 }
@@ -35,7 +34,7 @@ interface Manifest {
     default_icon: Record<string, string>
     default_title: string
   }
-  background: FirefoxBackgroundOptions | ChromeBackgroundOptions
+  background: DocumentBackgroundOptions | ChromeBackgroundOptions | { page: string }
   content_scripts: Array<{
     matches: string[]
     js: string[]
@@ -73,6 +72,7 @@ interface BuildOptions {
   release: boolean
   target: 'chromium' | 'firefox' | 'safari'
   bundleId?: string
+  webOnly: boolean
 }
 
 const buildWithVite = async (options: BuildOptions) => {
@@ -80,6 +80,8 @@ const buildWithVite = async (options: BuildOptions) => {
 
   await viteBuild({
     root: rootDir,
+    // Firefox and Safari perform DOM work in a background document.
+    define: options.target === 'chromium' ? {} : { 'chrome.offscreen': 'undefined' },
     mode: options.release ? 'production' : 'development',
     build: {
       minify: options.release,
@@ -91,37 +93,9 @@ const buildWithVite = async (options: BuildOptions) => {
 const copyResources = async () => {
   console.log('Copying resources...')
 
-  interface CopyEntry {
-    from: string
-    to: string
-  }
-
-  const copyEntries: CopyEntry[] = [
-    {
-      from: path.join(rootDir, 'icons'),
-      to: path.join(rootDir, 'dist/icons'),
-    },
-    {
-      // Copy platform scripts from core package
-      from: path.resolve(rootDir, '../../packages/core/src/platforms'),
-      to: path.join(rootDir, 'dist/bundles/platforms'),
-    },
-  ]
-
-  for (const entry of copyEntries) {
-    try {
-      // Check if source exists
-      await fs.access(entry.from)
-      // Remove destination if exists
-      await fs.rm(entry.to, { recursive: true, force: true })
-      // Copy
-      await fs.cp(entry.from, entry.to, { recursive: true })
-      console.log(`  ✓ Copied ${path.basename(entry.from)}`)
-    } catch (error) {
-      // Source doesn't exist, skip
-      console.log(`  ⚠ Skipped ${path.basename(entry.from)} (not found)`)
-    }
-  }
+  const iconsDir = path.join(rootDir, 'dist/icons')
+  await fs.rm(iconsDir, { recursive: true, force: true })
+  await fs.cp(path.join(rootDir, 'icons'), iconsDir, { recursive: true })
 
   for (const name of [
     'popup.html',
@@ -154,24 +128,30 @@ const genManifest = async (options: BuildOptions) => {
     throw new Error('manifest.background not found')
   }
 
-  // Firefox-specific adjustments
-  if (options.target === 'firefox' && 'service_worker' in manifest.background) {
-    // Convert service_worker to scripts array for Firefox
-    manifest.background = {
-      scripts: [manifest.background.service_worker],
-      type: 'module',
-    }
-    manifest.permissions = manifest.permissions.filter(
-      permission => permission !== 'debugger' && permission !== 'offscreen'
-    )
+  if (options.target !== 'chromium') {
+    manifest.permissions = manifest.permissions.filter(permission => permission !== 'offscreen')
+  }
 
-    // Add Firefox-specific settings
+  if (options.target === 'safari') {
+    // Load the same background module through an HTML page for WebKit's DOM context.
+    manifest.background = { page: 'background.html' }
+    manifest.permissions = manifest.permissions.filter(
+      permission => permission !== 'tabGroups' && permission !== 'clipboardRead'
+    )
+    await fs.copyFile(
+      path.join(rootDir, 'src/background.html'),
+      path.join(rootDir, 'dist/background.html')
+    )
+  }
+
+  if (options.target === 'firefox') {
+    manifest.background = { scripts: ['bundles/background.js'], type: 'module' }
     manifest.browser_specific_settings = {
       gecko: {
         id: 'cose@doocs.org',
         strict_min_version: '140.0',
         data_collection_permissions: {
-          required: ['websiteContent', 'authenticationInfo'],
+          required: ['websiteContent', 'authenticationInfo', 'personallyIdentifyingInfo'],
         },
       },
     }
@@ -179,7 +159,7 @@ const genManifest = async (options: BuildOptions) => {
     console.log('  ✓ Converted to Firefox manifest format')
   }
 
-  if (options.target === 'chromium') manifest.permissions.push('alarms')
+  manifest.permissions.push('alarms')
 
   // Sync version from package.json
   manifest.version = packageJson.version
@@ -226,6 +206,8 @@ const buildSafariExtension = async (options: BuildOptions) => {
       '--bundle-identifier',
       bundleId,
       '--swift',
+      // Later browser builds replace dist. The Xcode project must keep its own resources.
+      '--copy-resources',
       '--no-prompt',
       '--no-open',
     ])
@@ -249,6 +231,9 @@ cli
   .option('-r, --release', 'Build in release mode with optimizations', { default: false })
   .option('--target <target>', 'Browser target: "chromium", "firefox", or "safari"', {
     default: 'chromium',
+  })
+  .option('--web-only', 'Skip native Safari conversion and emit the web extension only', {
+    default: false,
   })
   .option('--bundle-id <bundleId>', 'Bundle ID for Safari (default: org.doocs.cose)')
   .action(async (options: BuildOptions) => {
@@ -275,7 +260,7 @@ cli
         cwd: rootDir,
         stdio: 'inherit',
       })
-    } else if (options.target === 'safari') {
+    } else if (options.target === 'safari' && !options.webOnly) {
       await buildSafariExtension(options)
     }
 

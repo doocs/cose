@@ -132,12 +132,42 @@ jobs:
           pnpm smoke:chromium "$RUNNER_TEMP/chromium-extension"
 
       - name: Build, lint and package Firefox
+        id: build-firefox
         working-directory: apps/extension
         run: |
-          pnpm run build:release --target firefox
+          # A manual release resume can check out a commit predating the unified builds.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && ! -f ../../scripts/format-firefox-manifest.mjs ]]; then
+            pnpm run build:release --target firefox
+            echo "legacy=true" >> "$GITHUB_OUTPUT"
+          else
+            pnpm --workspace-root run build:firefox:release
+          fi
           pnpm exec web-ext build --source-dir dist --artifacts-dir "$RUNNER_TEMP/packages" --filename "cose-$VERSION-firefox.zip"
           unzip -p "$RUNNER_TEMP/packages/cose-$VERSION-firefox.zip" manifest.json |
             jq -e --arg version "$VERSION" '.version == $version and .background.scripts == ["bundles/background.js"]'
+
+      - name: Check shared extension resources across Chromium, Firefox and Safari
+        if: steps.build-firefox.outputs.legacy != 'true'
+        working-directory: apps/extension
+        run: |
+          # Use fresh ZIP contents so browser-generated metadata cannot affect the comparison.
+          for target in chromium firefox; do
+            unzip -q "$RUNNER_TEMP/packages/cose-$VERSION-$target.zip" -d "$RUNNER_TEMP/compare-$target"
+          done
+          pnpm run build:release --target safari --web-only
+          jq -e --arg version "$VERSION" '.version == $version and .background.page == "background.html"' dist/manifest.json
+          grep -Fq '<script src="bundles/background.js" type="module">' dist/background.html
+          # Safari needs a module loader. Firefox and Safari share the same background bundle.
+          diff -qr -x manifest.json -x background.html "$RUNNER_TEMP/compare-firefox" dist
+          diff -qr -x manifest.json -x background.js "$RUNNER_TEMP/compare-chromium" "$RUNNER_TEMP/compare-firefox"
+          # Compare host access and shared permissions. Only Chromium needs offscreen.
+          diff -u <(jq -S 'del(.background) | .permissions -= ["offscreen"]' "$RUNNER_TEMP/compare-chromium/manifest.json") \
+            <(jq -S 'del(.background, .browser_specific_settings)' "$RUNNER_TEMP/compare-firefox/manifest.json")
+          diff -u <(jq -S 'del(.background, .browser_specific_settings) | .permissions -= ["tabGroups", "clipboardRead"]' "$RUNNER_TEMP/compare-firefox/manifest.json") \
+            <(jq -S 'del(.background)' dist/manifest.json)
+          pnpm exec web-ext build --source-dir dist --artifacts-dir "$RUNNER_TEMP/packages" --filename "cose-$VERSION-safari-web.zip"
+          unzip -q "$RUNNER_TEMP/packages/cose-$VERSION-safari-web.zip" -d "$RUNNER_TEMP/compare-safari"
+          diff -qr dist "$RUNNER_TEMP/compare-safari"
 
       - name: Save tested extensions
         uses: actions/upload-artifact@v7
@@ -306,6 +336,22 @@ jobs:
           name: cose-extensions
           path: packages
 
+      - name: Verify the AMO source archive reproduces the Firefox submission
+        env:
+          RELEASE_TAG: ${{ needs.build-and-test.outputs.release_tag }}
+        run: |
+          git archive --format=zip --output="$RUNNER_TEMP/cose-source.zip" HEAD
+          unzip -q "$RUNNER_TEMP/cose-source.zip" -d "$RUNNER_TEMP/review-source"
+          unzip -q "packages/cose-${RELEASE_TAG#v}-firefox.zip" -d "$RUNNER_TEMP/firefox-submission"
+          cd "$RUNNER_TEMP/review-source"
+          pnpm install --frozen-lockfile
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && ! -f scripts/format-firefox-manifest.mjs ]]; then
+            pnpm -C apps/extension run build:release --target firefox
+          else
+            pnpm run build:firefox:release
+          fi
+          diff -qr "$RUNNER_TEMP/firefox-submission" apps/extension/dist
+
       - name: Submit or retrieve the Firefox package from Mozilla
         id: sign
         env:
@@ -327,13 +373,10 @@ jobs:
             exit 1
           fi
           version="${RELEASE_TAG#v}"
-          tested="packages/cose-$version-firefox.zip"
           signed="packages/cose-$version-firefox.xpi"
           status=0
           node scripts/download-firefox-xpi.mjs "$version" "$signed" || status=$?
           if [[ "$status" == 3 ]]; then
-            unzip -q "$tested" -d "$RUNNER_TEMP/firefox-submission"
-            git archive --format=zip --output="$RUNNER_TEMP/cose-source.zip" HEAD
             pnpm -C apps/extension exec web-ext sign --channel unlisted \
               --source-dir "$RUNNER_TEMP/firefox-submission" \
               --artifacts-dir "$RUNNER_TEMP/amo-signed" \
@@ -353,9 +396,8 @@ jobs:
             jq -e --arg version "$version" '.version == $version and .browser_specific_settings.gecko.id == "cose@doocs.org"'
           unzip -p "$signed" META-INF/mozilla.rsa > "$RUNNER_TEMP/mozilla.rsa"
           test -s "$RUNNER_TEMP/mozilla.rsa"
-          unzip -q "$tested" -d "$RUNNER_TEMP/firefox-tested"
           unzip -q "$signed" -d "$RUNNER_TEMP/firefox-signed"
-          diff -qr -x META-INF "$RUNNER_TEMP/firefox-tested" "$RUNNER_TEMP/firefox-signed"
+          diff -qr -x META-INF "$RUNNER_TEMP/firefox-submission" "$RUNNER_TEMP/firefox-signed"
           echo "xpi_ready=true" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7

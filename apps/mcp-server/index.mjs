@@ -6,7 +6,8 @@ import { startBridge } from './bridge.mjs'
 const bridge = await startBridge(
   process.env.COSE_MCP_TOKEN,
   undefined,
-  process.env.COSE_MCP_EXTENSION_ID
+  process.env.COSE_MCP_EXTENSION_ID,
+  process.env.COSE_MCP_EXTENSION_ORIGIN
 )
 const server = new McpServer({ name: 'cose', version: '0.1.0' })
 const transport = new StdioServerTransport()
@@ -23,7 +24,7 @@ server.registerTool(
   'list_platforms',
   {
     description:
-      'List supported platforms and paired Chrome instances. Ask the user which browser to use if it is ambiguous.',
+      'List supported platforms and paired browser instances. Ask the user which browser to use if it is ambiguous.',
     annotations: { readOnlyHint: true },
   },
   () => result(bridge.listPlatforms())
@@ -33,7 +34,7 @@ server.registerTool(
   'create_draft',
   {
     description:
-      'Fill an editor or save a draft on one or more platforms in the paired Chrome window. Use this tool when the user asks to sync, then call get_draft_status for each platform result.',
+      'Fill an editor or save a draft on one or more platforms in the paired browser window. Use this tool when the user asks to sync, then call get_draft_status for each platform result.',
     inputSchema: {
       request_id: requestId,
       browser_id: z.uuid().describe('Exact ID of a connected browser from list_platforms.'),

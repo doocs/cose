@@ -71,9 +71,14 @@ async function fillXueqiuDraft(title, html, markdown) {
     return { success: false, message: '雪球编辑器已有内容，已停止同步' }
   }
 
-  const template = document.createElement('template')
-  if (html) template.innerHTML = html
-  else template.content.textContent = markdown || ''
+  // Keep the fragment inside a detached template so parsing cannot fetch its images.
+  const fragment = (html || '').replace(/<(?=\/template[\s/>])/gi, '&lt;')
+  const parsed = new DOMParser().parseFromString(
+    '<template>' + fragment + '</template>',
+    'text/html'
+  )
+  const template = parsed.querySelector('template')
+  if (!html) template.content.textContent = markdown || ''
 
   for (const table of template.content.querySelectorAll('table')) {
     const rows = Array.from(table.rows, row =>

@@ -1,7 +1,7 @@
 import { marked } from 'marked'
+import { officialEditor, supportedEditorOrigin, isTrustedEditorOrigin } from '../editor-origin.js'
 
 const accountOrigin = 'https://substack.com'
-const editorOrigin = 'https://md.doocs.org'
 const localEditorOrigin = 'http://localhost:5173'
 const connectionKey = 'substackConnection'
 const publisherRoles = ['admin', 'owner', 'editor', 'contributor']
@@ -158,25 +158,38 @@ async function request(url, method = 'GET', body) {
   return await response.json()
 }
 
-async function getConnection() {
-  const { [connectionKey]: connection } = await chrome.storage.local.get(connectionKey)
+// Preserve the original official/MCP selection. A grant to another editor
+// must never silently authorize it to post to the same publication.
+function substackConnectionKey(origin) {
+  return origin === officialEditor ? connectionKey : connectionKey + ':' + origin
+}
+
+async function loadSubstackConnection(origin) {
+  const key = substackConnectionKey(origin)
+  const { [key]: saved } = await chrome.storage.local.get(key)
+  if (saved || origin !== localEditorOrigin) return saved
+  const { [connectionKey]: legacy } = await chrome.storage.local.get(connectionKey)
+  return legacy?.allowLocalEditor ? legacy : null
+}
+
+async function getConnection(origin = officialEditor) {
+  const connection = await loadSubstackConnection(origin)
   const site = substackSite(connection?.site)
   if (!site || !(await chrome.permissions.contains(substackPermission(site)))) return null
   return { ...connection, site }
 }
 
-function getEditorOrigin(sender) {
+async function getEditorOrigin(sender) {
   if (!sender?.tab || !sender.url) return null
-  const source = new URL(sender.url).origin
-  return source === editorOrigin || source === localEditorOrigin ? source : null
+  const source = supportedEditorOrigin(sender.url)
+  if (!source || (sender.origin !== undefined && sender.origin !== source)) return null
+  if (sender.frameId !== 0 && supportedEditorOrigin(sender.tab.url) !== source) return null
+  return (await isTrustedEditorOrigin(source)) ? source : null
 }
 
 async function getEditorConnection(sender) {
-  const source = getEditorOrigin(sender)
-  if (!source) return null
-  const connection = await getConnection()
-  if (source === localEditorOrigin && !connection?.allowLocalEditor) return null
-  return connection
+  const source = await getEditorOrigin(sender)
+  return source ? getConnection(source) : null
 }
 
 async function getSubstackPublications() {
@@ -209,9 +222,10 @@ function substackIdentity(profile) {
 
 async function checkSubstackLogin(sender) {
   try {
-    if (!getEditorOrigin(sender)) return { loggedIn: false }
+    const origin = await getEditorOrigin(sender)
+    if (!origin) return { loggedIn: false }
     const { profile, publications } = await getSubstackPublications()
-    const connection = await getEditorConnection(sender)
+    const connection = await getConnection(origin)
     return {
       loggedIn: true,
       ...substackIdentity(profile),
@@ -313,10 +327,10 @@ function createSubstackMcpDraft(content) {
 export {
   SubstackPlatform,
   checkSubstackLogin,
-  connectionKey,
+  loadSubstackConnection,
+  substackConnectionKey,
   createSubstackMcpDraft,
   getSubstackPublications,
-  localEditorOrigin,
   substackIdentity,
   substackPermission,
   substackSite,

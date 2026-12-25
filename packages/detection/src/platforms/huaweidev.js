@@ -34,7 +34,6 @@ export async function detectHuaweiDevUser() {
           name: 'developer_userdata',
         })
         if (userCookie && userCookie.value) {
-          console.log('[COSE] HuaweiDev: using cached user info:', cachedUser.username)
           let avatar = cachedUser.avatar || ''
           // 如果缓存中的头像还是原始 URL（旧缓存），转换为 base64 并更新缓存
           if (avatar && avatar.startsWith('http')) {
@@ -169,24 +168,11 @@ export async function detectHuaweiDevUser() {
             .replace(/[-:]/g, '')
             .replace(/\.\d{3}/, '')
 
-          // 确保 offscreen document 存在
-          try {
-            await chrome.offscreen.createDocument({
-              url: 'offscreen.html',
-              reasons: ['DOM_SCRAPING'],
-              justification: 'Fetch Huawei Developer user info with cookies',
-            })
-          } catch (e) {
-            // 已存在则忽略
-            if (!e.message.includes('Only a single offscreen')) {
-              throw e
-            }
-          }
-
-          const response = await chrome.runtime.sendMessage({
-            type: 'OFFSCREEN_FETCH',
-            payload: {
-              url: 'https://svc-drcn.developer.huawei.com/codeserver/Common/v1/delegate',
+          // Share the document queue with article sanitization. Closing a
+          // shared offscreen document here could interrupt an in-flight sync.
+          const response = await globalThis.__coseOffscreenApiFetch(
+            'https://svc-drcn.developer.huawei.com/codeserver/Common/v1/delegate',
+            {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -194,16 +180,17 @@ export async function detectHuaweiDevUser() {
                 'x-hd-csrf': csrfToken,
                 'x-hd-date': hdDate,
               },
-              body: {
+              body: JSON.stringify({
                 svc: 'GOpen.User.getInfo',
                 reqType: 0,
                 reqJson: JSON.stringify({ queryRangeFlag: '00000000000001' }),
-              },
-            },
-          })
+              }),
+              responseType: 'json',
+            }
+          )
 
-          if (response?.success && response.data) {
-            const data = response.data
+          if (response?.status === 200 && response.body) {
+            const data = response.body
             if (data.returnCode === '0' && data.resJson) {
               const userInfo = JSON.parse(data.resJson)
               username = userInfo.displayName || ''
@@ -213,13 +200,6 @@ export async function detectHuaweiDevUser() {
               }
               apiSuccess = true
             }
-          }
-
-          // 关闭 offscreen document
-          try {
-            await chrome.offscreen.closeDocument()
-          } catch (e) {
-            /* ignore */
           }
         }
       } catch (e) {

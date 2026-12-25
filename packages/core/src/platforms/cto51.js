@@ -62,7 +62,9 @@ async function fillCTO51Content(content, waitFor, setInputValue) {
     // 可能是富文本模式的 contenteditable
     const contentEditable = document.querySelector('[contenteditable="true"]')
     if (contentEditable) {
-      contentEditable.innerHTML = contentToFill.replace(/\n/g, '<br>')
+      if (!markdown && body && contentEditable.setHTML) contentEditable.setHTML(body)
+      else contentEditable.innerText = contentToFill
+      contentEditable.dispatchEvent(new Event('input', { bubbles: true }))
       console.log('[COSE] 51CTO contenteditable 填充成功')
     }
   }

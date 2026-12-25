@@ -1,6 +1,7 @@
+import { editorOrigin, isTrustedEditorOrigin, officialEditor } from '../editor-origin.js'
+
 const origin = 'https://dev.to'
 const dashboard = `${origin}/dashboard`
-const officialEditor = 'https://md.doocs.org'
 const devtoPermission = { origins: [`${origin}/*`] }
 const DevtoPlatform = {
   id: 'devto',
@@ -13,26 +14,39 @@ const DevtoPlatform = {
   publishUrl: dashboard,
 }
 
-function editorOrigin(value) {
-  try {
-    const url = new URL(value)
-    if (
-      url.protocol === 'https:' ||
-      (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
-    ) {
-      return url.origin
-    }
-  } catch {}
-  return null
+const legacyKey = 'devtoConnection'
+
+function devtoConnectionKey(source) {
+  return `${legacyKey}:${source}`
+}
+
+// Before per-origin connections, only a self-hosted editor had an explicit binding.
+function ownsLegacyConnection(source, legacy) {
+  return legacy && (legacy.editorOrigin ?? officialEditor) === source
+}
+
+async function loadDevtoConnection(source) {
+  const key = devtoConnectionKey(source)
+  const { [key]: saved, [legacyKey]: legacy } = await chrome.storage.local.get([key, legacyKey])
+  const connection = saved ?? (ownsLegacyConnection(source, legacy) ? legacy : null)
+  return connection?.apiKey ? connection : null
+}
+
+async function saveDevtoConnection(source, connection) {
+  const key = devtoConnectionKey(source)
+  if (connection) await chrome.storage.local.set({ [key]: connection })
+  // Clear only this editor's old credential, including on replacement so it cannot resurface.
+  const { [legacyKey]: legacy } = await chrome.storage.local.get(legacyKey)
+  const remove = connection ? [] : [key]
+  if (ownsLegacyConnection(source, legacy)) remove.push(legacyKey)
+  if (remove.length) await chrome.storage.local.remove(remove)
 }
 
 async function getDevtoConnection(sender) {
-  const source = sender.tab && editorOrigin(sender.url)
-  if (!source) return null
-
-  const { devtoConnection } = await chrome.storage.local.get('devtoConnection')
-  if (source !== officialEditor && source !== devtoConnection?.editorOrigin) return null
-  return devtoConnection?.apiKey ? devtoConnection : null
+  const source = sender?.tab && editorOrigin(sender.url)
+  if (!source || (sender.origin !== undefined && sender.origin !== source)) return null
+  if (sender.frameId !== 0 && editorOrigin(sender.tab.url) !== source) return null
+  return (await isTrustedEditorOrigin(source)) ? loadDevtoConnection(source) : null
 }
 
 async function requestDevto(path, apiKey, article) {
@@ -133,6 +147,8 @@ export {
   DevtoPlatform,
   devtoPermission,
   editorOrigin,
+  loadDevtoConnection,
+  saveDevtoConnection,
   getDevtoUsername,
   checkDevtoLogin,
   syncDevtoDraft,

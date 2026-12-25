@@ -7,7 +7,6 @@
     "activeTab",
     "scripting",
     "cookies",
-    "debugger",
     "clipboardRead",
     "storage",
     "declarativeNetRequest",
@@ -59,7 +58,7 @@
     "https://creator.rednote.com/*",
     "https://*.elecfans.com/*"
   ],
-  "optional_host_permissions": ["https://*/*"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
   "action": {
     "default_icon": {
       "16": "icons/cose_16.png",
@@ -81,7 +80,13 @@
       "run_at": "document_start"
     },
     {
-      "matches": ["http://*/*", "https://*/*"],
+      "matches": [
+        "https://md.doocs.org/*",
+        "https://*.huaweicloud.com/*",
+        "https://*.developer.huawei.com/*",
+        "https://*.xiaohongshu.com/*",
+        "https://*.alipay.com/*"
+      ],
       "js": ["bundles/content.js"],
       "all_frames": true,
       "run_at": "document_idle"
@@ -96,13 +101,12 @@
     {
       "resources": [
         "bundles/inject.js",
-        "bundles/platforms/*.js",
         "devto-connect.html",
         "wordpress-connect.html",
         "substack-connect.html",
         "halo-connect.html"
       ],
-      "matches": ["<all_urls>"]
+      "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"]
     }
   ]
 }

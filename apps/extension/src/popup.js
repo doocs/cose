@@ -1,16 +1,22 @@
-import { clearPlatformSession, platformSessions } from './platform-sessions.js'
 import { wordPressPendingKey, wordPressPermission } from '@cose/core/src/platforms/wordpress.js'
 
-import { logoutConfirmation, logoutMessages } from './logout-messages.js'
 import { showMcpSettings } from './mcp-popup.js'
-import { clearSspaiStorage } from './sspai-storage.js'
+import { popupLocale } from './popup-locale.js'
+import { editorMessages, showEditorAccess } from './editor-access.js'
 
-if (chrome.runtime.getManifest().permissions.includes('alarms')) {
-  showMcpSettings().catch(console.error)
-}
+const locale = await popupLocale(chrome, new URLSearchParams(location.search).get('lang'))
+const copy = editorMessages[locale]
 
-// Popup script for COSE extension
-document.getElementById('openOfficial').addEventListener('click', e => {
+document.querySelector('h1').textContent = copy.title
+const intro = document.querySelector('.editor-intro')
+const link = intro.querySelector('a')
+const [before, after] = copy.intro.split('{editor}')
+link.textContent = copy.editor
+intro.replaceChildren(before, link, after)
+document.querySelector('.editor-actions .editor-hint').textContent = copy.noEditor
+const openOfficial = document.getElementById('openOfficial')
+openOfficial.textContent = copy.openOfficial
+openOfficial.addEventListener('click', e => {
   e.preventDefault()
   chrome.tabs.create({ url: 'https://md.doocs.org' })
   window.close()
@@ -31,6 +37,7 @@ async function showWordPressPermission() {
 
   const section = document.getElementById('wordpressPermission')
   const button = document.getElementById('allowWordPress')
+  button.textContent = copy.allowHost
   const status = document.getElementById('wordpressPermissionStatus')
   document.getElementById('wordpressHost').textContent =
     `${pending.platform ?? 'WordPress'} · ${pending.host}`
@@ -43,9 +50,9 @@ async function showWordPressPermission() {
         window.close()
         return
       }
-      status.textContent = '未授权 / Access not granted'
+      status.textContent = copy.hostDenied
     } catch {
-      status.textContent = '授权失败 / Could not request access'
+      status.textContent = copy.hostFailed
     } finally {
       button.disabled = false
     }
@@ -53,44 +60,7 @@ async function showWordPressPermission() {
 }
 
 showWordPressPermission().catch(() => {})
+showEditorAccess(locale)
+showMcpSettings(locale).catch(console.error)
 
-const platformSelect = document.getElementById('sessionPlatform')
-const clearSessionButton = document.getElementById('clearSession')
-const clearSessionStatus = document.getElementById('clearSessionStatus')
-
-const locale = new URLSearchParams(location.search).get('lang') || chrome.i18n.getUILanguage()
-const messages = logoutMessages(locale)
-document.getElementById('sessionSummary').textContent = messages.summary
-document.getElementById('sessionHelp').textContent = messages.help
-document.getElementById('sessionLabel').textContent = messages.label
-platformSelect.options[0].textContent = messages.placeholder
-
-for (const [index, platform] of platformSessions.entries()) {
-  platformSelect.add(new Option(platform.name, String(index)))
-}
-
-platformSelect.addEventListener('change', () => {
-  clearSessionButton.disabled = !platformSelect.value
-  clearSessionStatus.textContent = ''
-})
-
-clearSessionButton.addEventListener('click', async () => {
-  if (!platformSelect.value) return
-  const platform = platformSessions[Number(platformSelect.value)]
-  if (!platform) return
-  if (!window.confirm(logoutConfirmation(platform, locale))) {
-    return
-  }
-
-  clearSessionButton.disabled = true
-  platformSelect.disabled = true
-  try {
-    clearSessionStatus.textContent =
-      messages[await clearPlatformSession(platform, clearSspaiStorage)]
-  } catch {
-    clearSessionStatus.textContent = messages.failed
-  } finally {
-    platformSelect.disabled = false
-    clearSessionButton.disabled = false
-  }
-})
+document.documentElement.lang = locale

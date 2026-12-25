@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html>
   <head>
     <meta charset="UTF-8" />
     <style>
@@ -14,8 +14,12 @@
       * {
         box-sizing: border-box;
       }
+      html:not([lang]) body {
+        visibility: hidden;
+      }
       body {
         width: 320px;
+        overflow-wrap: anywhere;
         margin: 0;
         padding: 0 16px 16px;
         color: #182a38;
@@ -71,7 +75,39 @@
         margin-top: 12px;
       }
       .editor-actions {
+        gap: 4px;
         margin-top: 8px;
+      }
+      #editor-access {
+        margin: 10px 0;
+      }
+      #editor-access summary {
+        cursor: pointer;
+      }
+      #editor-access p,
+      #trusted-editors li {
+        margin-top: 6px;
+        overflow-wrap: anywhere;
+      }
+      #editor-origin {
+        font-weight: 600;
+      }
+      #authorize-editor {
+        margin-top: 8px;
+      }
+      #trusted-editors {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      #trusted-editors li {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      #trusted-editors button {
+        flex: none;
       }
       .btn {
         --button-text: #fff;
@@ -111,10 +147,17 @@
         opacity: 0.5;
         cursor: default;
       }
-      .btn-secondary {
+      .btn-secondary,
+      .btn-compact {
         --button-text: var(--accent);
         --button-background: var(--accent-tint);
         --button-hover: var(--accent-tint-hover);
+      }
+      .btn-compact {
+        min-height: 24px;
+        padding: 2px 8px;
+        border-radius: 6px;
+        font: inherit;
       }
       .btn-text {
         --button-text: var(--accent);
@@ -178,6 +221,9 @@
         cursor: pointer;
         font-weight: 600;
       }
+      #mcpOrigin {
+        overflow-wrap: anywhere;
+      }
       #mcpSettings label {
         display: block;
         margin-top: 8px;
@@ -195,72 +241,82 @@
   </head>
   <body>
     <header class="popup-header">
-      <h1>COSE · 多平台文章同步</h1>
+      <h1></h1>
     </header>
     <p class="editor-intro">
-      在
-      <a href="https://github.com/doocs/md" target="_blank" rel="noopener noreferrer"
-        >自托管编辑器</a
-      >中选择发布平台。
+      <a href="https://github.com/doocs/md" target="_blank" rel="noopener noreferrer"></a>
     </p>
     <div class="button-row editor-actions">
-      <p class="editor-hint">没有自托管编辑器？</p>
-      <a href="https://md.doocs.org" class="btn" id="openOfficial">使用官方编辑器</a>
+      <p class="editor-hint"></p>
+      <a href="https://md.doocs.org" class="btn btn-compact" id="openOfficial"></a>
     </div>
-    <details>
-      <summary id="sessionSummary">清理平台登录 Cookie</summary>
-      <p id="sessionHelp">清理后，同一浏览器配置中的平台标签页可能会退出登录。</p>
-      <label id="sessionLabel" for="sessionPlatform">选择平台</label>
-      <select id="sessionPlatform">
-        <option value="">请选择</option>
-      </select>
-      <button class="btn" id="clearSession" type="button" disabled>Log out</button>
-      <p id="clearSessionStatus" role="status"></p>
+    <details id="editor-access">
+      <summary></summary>
+      <p id="editor-origin" dir="ltr"></p>
+      <p id="editor-access-help" class="editor-hint"></p>
+      <button class="btn" id="authorize-editor" type="button" hidden></button>
+      <ul id="trusted-editors"></ul>
+      <p id="editor-access-status" role="status"></p>
     </details>
     <section id="wordpressPermission" hidden>
       <p id="wordpressHost"></p>
-      <button class="btn" id="allowWordPress" type="button">允许访问 / Allow access</button>
+      <button class="btn" id="allowWordPress" type="button"></button>
       <p id="wordpressPermissionStatus" role="status"></p>
     </section>
 
     <details id="mcpPanel" hidden>
-      <summary>AI 同步（MCP）</summary>
-      <p class="mcp-intro">让桌面 AI 把文章直接同步到已登录的平台</p>
+      <summary data-mcp="title"></summary>
+      <p class="mcp-intro" data-mcp="intro"></p>
       <div class="button-row">
-        <button class="btn" id="copyMcpSetup" type="button">复制配置指令</button>
+        <button class="btn" id="copyMcpSetup" type="button" data-mcp="copySetup"></button>
         <button
           class="btn btn-text"
           id="toggleMcpSetup"
           type="button"
           aria-controls="mcpSetupText"
           aria-expanded="false"
-        >
-          查看指令
-        </button>
+        ></button>
       </div>
-      <textarea id="mcpSetupText" aria-label="AI 配置指令" rows="6" readonly hidden>
-请按下面的说明帮我配置 COSE MCP。已有配对就沿用令牌，首次配对请在本机生成令牌。请勿在聊天中输出令牌。需要选 Chrome 或授权时请告诉我，最后确认连接成功。
-https://github.com/doocs/cose/blob/main/apps/mcp-server/README.md</textarea>
+      <textarea id="mcpSetupText" rows="6" readonly hidden></textarea>
       <p id="mcpSetupStatus" class="mcp-status" role="status" hidden></p>
       <p id="status" class="mcp-status" role="status" hidden></p>
-      <button class="btn btn-secondary" id="retryMcp" type="button" hidden>立即重连</button>
+      <details id="mcpDiagnostics" hidden>
+        <summary data-mcp="diagnostics"></summary>
+        <p id="mcpDiagnosticText" class="mcp-status"></p>
+      </details>
+      <button
+        class="btn btn-secondary"
+        id="retryMcp"
+        type="button"
+        data-mcp="retry"
+        hidden
+      ></button>
       <details id="mcpSettings">
-        <summary>手动配对与设置</summary>
+        <summary data-mcp="settings"></summary>
+        <p class="mcp-intro" data-mcp="origin"></p>
+        <code id="mcpOrigin" dir="ltr"></code>
         <form id="pair">
-          <label>浏览器实例名 <input id="name" maxlength="60" placeholder="Chrome" /></label>
+          <label><span data-mcp="name"></span> <input id="name" maxlength="60" /></label>
           <label>
-            配对令牌
+            <span data-mcp="token"></span>
             <input id="token" type="password" minlength="32" maxlength="128" autocomplete="off" />
           </label>
-          <button class="btn btn-secondary" id="generateMcpToken" type="button">
-            生成并复制新令牌
-          </button>
+          <button
+            class="btn btn-secondary"
+            id="generateMcpToken"
+            type="button"
+            data-mcp="generate"
+          ></button>
           <p id="mcpTokenStatus" class="mcp-status" role="status"></p>
-          <button class="btn" id="connect" type="submit" disabled>启用并配对</button>
+          <button class="btn" id="connect" type="submit" data-mcp="enable" disabled></button>
         </form>
-        <button class="btn btn-text" id="disconnect" type="button" hidden>
-          关闭 MCP 并清除配对
-        </button>
+        <button
+          class="btn btn-text"
+          id="disconnect"
+          type="button"
+          data-mcp="disable"
+          hidden
+        ></button>
       </details>
     </details>
     <script src="bundles/popup.js" type="module"></script>
