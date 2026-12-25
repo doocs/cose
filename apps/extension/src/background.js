@@ -476,7 +476,7 @@ async function handleMessage(request, sender) {
     }
     case 'CLEAR_PLATFORM_SESSION': {
       const platform = platformSessions.find(item => item.id === request.platformId)
-      if (!platform || sender.frameId !== 0 || !sender.tab) return { status: 'failed' }
+      if (!platform || !sender.tab) return { status: 'failed' }
       try {
         const clearStorage = chrome.offscreen
           ? () => sendOffscreenMessage({ type: 'OFFSCREEN_CLEAR_SSPAI_STORAGE' })
@@ -620,14 +620,10 @@ async function checkAllPlatformsProgressive(platforms, sender) {
             completed,
             total,
           }
-          if (['devto', 'wordpress', 'substack', 'halo'].includes(platform.id)) {
-            await chrome.tabs.sendMessage(tabId, update, {
-              frameId: sender.frameId,
-              ...(sender.documentId && { documentId: sender.documentId }),
-            })
-          } else {
-            await chrome.tabs.sendMessage(tabId, update)
-          }
+          await chrome.tabs.sendMessage(tabId, update, {
+            frameId: sender.frameId,
+            ...(sender.documentId && { documentId: sender.documentId }),
+          })
         } catch (e) {
           console.log('[COSE] 发送平台状态更新失败:', platform.id, e.message)
         }
@@ -640,14 +636,21 @@ async function checkAllPlatformsProgressive(platforms, sender) {
 
       if (tabId) {
         try {
-          await chrome.tabs.sendMessage(tabId, {
-            type: 'PLATFORM_STATUS_UPDATE',
-            platformId: platform.id,
-            platform: platform,
-            result: errorResult,
-            completed: completed,
-            total: total,
-          })
+          await chrome.tabs.sendMessage(
+            tabId,
+            {
+              type: 'PLATFORM_STATUS_UPDATE',
+              platformId: platform.id,
+              platform: platform,
+              result: errorResult,
+              completed: completed,
+              total: total,
+            },
+            {
+              frameId: sender.frameId,
+              ...(sender.documentId && { documentId: sender.documentId }),
+            }
+          )
         } catch (e2) {
           console.log('[COSE] 发送平台状态更新失败:', platform.id, e2.message)
         }
@@ -662,10 +665,17 @@ async function checkAllPlatformsProgressive(platforms, sender) {
 
   if (tabId) {
     try {
-      await chrome.tabs.sendMessage(tabId, {
-        type: 'PLATFORM_STATUS_COMPLETE',
-        total: total,
-      })
+      await chrome.tabs.sendMessage(
+        tabId,
+        {
+          type: 'PLATFORM_STATUS_COMPLETE',
+          total: total,
+        },
+        {
+          frameId: sender.frameId,
+          ...(sender.documentId && { documentId: sender.documentId }),
+        }
+      )
     } catch (e) {
       console.log('[COSE] 发送完成消息失败:', e.message)
     }

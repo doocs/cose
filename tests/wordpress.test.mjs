@@ -48,13 +48,18 @@ test('WordPress rejects requests from other editors and stale site selections', 
   t.after(() => delete globalThis.chrome)
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ id: 1 }))
   assert.equal((await syncWordPressDraft(content, otherEditor)).success, false)
-  assert.equal((await syncWordPressDraft(content, { ...editor, frameId: 1 })).success, false)
+  assert.equal((await syncWordPressDraft(content, { ...editor, tab: undefined })).success, false)
   assert.equal(
     (await syncWordPressDraft({ ...content, wordpressSite: 'https://other.example/' }, editor))
       .success,
     false
   )
   assert.equal(fetch.mock.callCount(), 0)
+  assert.deepEqual(await checkWordPressLogin({ ...editor, frameId: 1 }), {
+    loggedIn: true,
+    username: 'blog.example/wordpress',
+    home: site,
+  })
   assert.deepEqual(await checkWordPressLogin(editor), {
     loggedIn: true,
     username: 'blog.example/wordpress',

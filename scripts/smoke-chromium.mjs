@@ -17,6 +17,15 @@ const server = createServer((req, res) => {
       <script>setTimeout(() => { document.getElementById('app').innerHTML = ${JSON.stringify(layout)} }, 1200)</script>`)
   } else if (req.url === '/legacy/') {
     res.end(`<!doctype html><div id="app"><textarea id="editor"></textarea>${preview}</div>`)
+  } else if (req.url === '/embed/') {
+    res.end(`<!doctype html><title>Embedded editor host</title>
+      <iframe id="editor-frame" src="/legacy/"></iframe>`)
+  } else if (req.url === '/embed-cross/') {
+    const port = server.address().port
+    res.end(`<!doctype html><title>Cross-origin embed host</title>
+      <iframe id="editor-frame" src="http://localhost:${port}/legacy/"></iframe>`)
+  } else if (req.url === '/host/') {
+    res.end('<!doctype html><title>Ordinary host page</title><p>no editor</p>')
   } else {
     res.end(`<!doctype html><title>微信 Markdown 编辑器 | Doocs</title>
       <meta name="keywords" content="doocs,markdown-editor">
@@ -104,6 +113,29 @@ try {
   console.log(
     'COSE loads on official and self-hosted editors and leaves ordinary pages without a bridge'
   )
+
+  await page.goto(`${origin}/embed/`)
+  const embedded = page.frames().find(frame => frame.url().includes('/legacy/'))
+  assert.ok(embedded, 'The host page must keep the same-origin editor iframe')
+  await embedded.waitForFunction(() => typeof window.$cose?.getPlatforms === 'function')
+  const embeddedPlatforms = await embedded.evaluate(() => window.$cose.getPlatforms())
+  assert.ok(
+    embeddedPlatforms.some(p => p.uid === 'wechat'),
+    'A same-origin editor iframe must expose the publishing bridge'
+  )
+  assert.equal(await page.evaluate(() => typeof window.$cose), 'undefined')
+
+  await page.goto(`${origin}/embed-cross/`)
+  const crossOrigin = page.frames().find(frame => frame.url().includes('localhost'))
+  assert.ok(crossOrigin, 'The host page must keep the cross-origin editor iframe')
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  assert.equal(await crossOrigin.evaluate(() => typeof window.$cose), 'undefined')
+  console.log('COSE loads in same-origin editor iframes and skips cross-origin embeds')
+
+  await page.goto(`${origin}/self-hosted/editor/`)
+  await page.waitForFunction(() => typeof window.$cose?.getPlatforms === 'function', null, {
+    timeout: 15000,
+  })
 
   assert.ok(platforms.some(p => p.uid === 'devto'))
   assert.ok(reply.result.platforms.some(p => p.id === 'devto'))

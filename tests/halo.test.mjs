@@ -52,7 +52,7 @@ test('Halo connects using a bearer token and a read-only request to the configur
 
 test('Halo scopes sync to the connected editor, site and host permission', async t => {
   mockConnection(t)
-  assert.equal((await syncHaloDraft(content, { ...editor, frameId: 1 })).success, false)
+  assert.equal((await syncHaloDraft(content, { ...editor, tab: undefined })).success, false)
   assert.equal(
     (await syncHaloDraft(content, { ...editor, url: 'https://another-editor.example/' })).success,
     false

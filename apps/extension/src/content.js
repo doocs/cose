@@ -1,3 +1,12 @@
+function isTopLevelOrSameOriginFrame() {
+  if (window.top === window) return true
+  try {
+    return window.top.location.origin === window.location.origin
+  } catch {
+    return false
+  }
+}
+
 async function isDoocsEditor() {
   if (window.location.origin === 'https://md.doocs.org') return true
 
@@ -27,8 +36,13 @@ async function isDoocsEditor() {
 ;(async function () {
   'use strict'
 
+  // DSH Web 等场景会把编辑器放在同源 iframe 里；跨域 iframe 不注入发布桥。
+  if (!isTopLevelOrSameOriginFrame()) return
+
+  const isTopFrame = window.top === window
+
   // 华为云开发者博客页面：自动获取并缓存用户信息
-  if (window.location.hostname.includes('huaweicloud.com')) {
+  if (isTopFrame && window.location.hostname.includes('huaweicloud.com')) {
     console.log('[COSE] 检测到华为云页面')
 
     setTimeout(async () => {
@@ -74,7 +88,7 @@ async function isDoocsEditor() {
   }
 
   // 华为开发者页面：自动获取并缓存用户信息
-  if (window.location.hostname.includes('developer.huawei.com')) {
+  if (isTopFrame && window.location.hostname.includes('developer.huawei.com')) {
     console.log('[COSE] 检测到华为开发者页面')
 
     setTimeout(async () => {
@@ -168,7 +182,7 @@ async function isDoocsEditor() {
   }
 
   // 小红书页面：自动获取并缓存用户信息
-  if (window.location.hostname.includes('xiaohongshu.com')) {
+  if (isTopFrame && window.location.hostname.includes('xiaohongshu.com')) {
     console.log('[COSE] 检测到小红书页面')
 
     // 通过 background script 处理缓存
@@ -219,7 +233,7 @@ async function isDoocsEditor() {
   }
 
   // 支付宝开放平台页面：自动获取并缓存用户信息
-  if (window.location.hostname.includes('alipay.com')) {
+  if (isTopFrame && window.location.hostname.includes('alipay.com')) {
     const cacheAlipayUserInfo = async () => {
       try {
         const response = await fetch('https://developerportal.alipay.com/octopus/service.do', {
