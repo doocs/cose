@@ -36,15 +36,18 @@ async function mockEditorPage(t, { batchError } = {}) {
   const active = new Set()
   let receive
   const window = {
-    addEventListener(_type, listener) {
-      receive = listener
+    location: { origin: 'https://md.doocs.org' },
+    addEventListener(type, listener) {
+      if (type === 'message') receive = listener
     },
     dispatchEvent() {},
-    postMessage(message) {
+    postMessage(message, targetOrigin) {
+      assert.equal(targetOrigin, window.location.origin)
       messages.push(message)
       queueMicrotask(() =>
         receive({
           source: window,
+          origin: window.location.origin,
           data: {
             source: 'cose-extension',
             requestId: message.requestId,

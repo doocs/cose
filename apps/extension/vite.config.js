@@ -29,6 +29,10 @@ export default defineConfig({
         'wordpress-connect': resolve(__dirname, 'src/wordpress-connect.js'),
       },
       output: {
+        // Keep the sanitizer identifiable when reviewers inspect DOM writes.
+        codeSplitting: {
+          groups: [{ name: 'dompurify', test: /[\\/]node_modules[\\/]dompurify[\\/]/ }],
+        },
         entryFileNames: 'bundles/[name].js',
         chunkFileNames: 'bundles/chunks/[name].js',
         assetFileNames: 'assets/[name].[ext]',

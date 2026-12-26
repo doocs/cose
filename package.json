@@ -5,6 +5,7 @@
   "scripts": {
     "build": "pnpm -C apps/extension build",
     "build:firefox": "pnpm -C apps/extension build:firefox",
+    "build:firefox:release": "pnpm -C apps/extension run build:release --target firefox && node scripts/format-firefox-manifest.mjs",
     "build:safari": "pnpm -C apps/extension build:safari",
     "dev": "pnpm -C apps/extension dev",
     "dev:chrome": "pnpm -C apps/extension dev:chrome",

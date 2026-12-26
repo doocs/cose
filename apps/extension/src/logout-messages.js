@@ -1,66 +1,98 @@
+import { normalizeLocale } from './popup-locale.js'
+
 const messages = {
   'en-US': {
-    summary: 'Platform login cookies',
-    help: 'Open tabs for the selected platform share these login cookies.',
-    label: 'Platform',
-    placeholder: 'Select a platform',
     confirm:
       'Log out of {platform} in this browser? Open tabs for this platform share its login cookies.',
     confirmShared:
       'Log out of {platform} in this browser? This clears {account} login cookies and may also sign you out of other sites or products that use that account.',
-    cleared: 'Login cookies cleared. Refresh MD after switching accounts.',
-    missing: 'No login cookies found.',
-    remaining: 'Some login cookies remain. Sign out on the platform website.',
-    failed: 'Could not clear login cookies. Sign out on the platform website.',
   },
   'zh-CN': {
-    summary: '平台登录 Cookie',
-    help: '所选平台已打开的标签页共用这份登录 Cookie。',
-    label: '平台',
-    placeholder: '请选择平台',
     confirm: '在当前浏览器中退出 {platform}？该平台已打开的标签页共用这份登录 Cookie。',
     confirmShared:
       '在当前浏览器中退出 {platform}？这会清除 {account} 的共享登录 Cookie，使用同一账号的其他网站或产品也可能退出登录。',
-    cleared: '已清理登录 Cookie。切换账号后，请刷新 MD。',
-    missing: '未找到登录 Cookie。',
-    remaining: '仍有登录 Cookie，请在平台官网退出。',
-    failed: '无法清理登录 Cookie，请在平台官网退出。',
   },
   'zh-TW': {
-    summary: '平台登入 Cookie',
-    help: '所選平台已開啟的分頁共用這份登入 Cookie。',
-    label: '平台',
-    placeholder: '請選擇平台',
     confirm: '要在目前的瀏覽器中登出 {platform} 嗎？該平台已開啟的分頁共用這份登入 Cookie。',
     confirmShared:
       '要在目前的瀏覽器中登出 {platform} 嗎？這會清除 {account} 的共用登入 Cookie，使用同一帳號的其他網站或產品也可能登出。',
-    cleared: '已清除登入 Cookie。切換帳號後，請重新整理 MD。',
-    missing: '找不到登入 Cookie。',
-    remaining: '仍有登入 Cookie，請在平台官網登出。',
-    failed: '無法清除登入 Cookie，請在平台官網登出。',
   },
   'ja-JP': {
-    summary: 'プラットフォームのログイン Cookie',
-    help: '選択したサイトのタブはログイン Cookie を共有します。',
-    label: 'プラットフォーム',
-    placeholder: 'プラットフォームを選択',
     confirm:
       'このブラウザーで {platform} からログアウトしますか？このサイトのタブはログイン Cookie を共有します。',
     confirmShared:
       'このブラウザーで {platform} からログアウトしますか？{account} の共有ログイン Cookie が削除され、同じアカウントを使う他のサイトや製品からもログアウトする場合があります。',
-    cleared:
-      'ログイン Cookie を削除しました。アカウントを切り替えた後、MD を再読み込みしてください。',
-    missing: 'ログイン Cookie が見つかりませんでした。',
-    remaining: 'ログイン Cookie が残っています。公式サイトでログアウトしてください。',
-    failed: 'ログイン Cookie を削除できませんでした。公式サイトでログアウトしてください。',
+  },
+  'es-ES': {
+    confirm:
+      '¿Cerrar sesión en {platform} en este navegador? Las pestañas abiertas de esta plataforma comparten las cookies de inicio de sesión.',
+    confirmShared:
+      '¿Cerrar sesión en {platform} en este navegador? Se eliminarán las cookies de inicio de sesión de {account}. Es posible que también se cierre tu sesión en otros sitios o productos que usan esa cuenta.',
+  },
+  'fr-FR': {
+    confirm:
+      'Te déconnecter de {platform} dans ce navigateur ? Les onglets ouverts pour cette plateforme partagent les mêmes cookies de connexion.',
+    confirmShared:
+      'Te déconnecter de {platform} dans ce navigateur ? Les cookies de connexion du compte {account} seront supprimés. Tu risques aussi d’être déconnecté des autres sites ou produits qui utilisent ce compte.',
+  },
+  'de-DE': {
+    confirm:
+      'In diesem Browser bei {platform} abmelden? Alle offenen Tabs dieser Plattform verwenden dieselben Anmelde-Cookies.',
+    confirmShared:
+      'In diesem Browser bei {platform} abmelden? Die Anmelde-Cookies für {account} werden gelöscht. Dadurch wirst du möglicherweise auch bei anderen Websites oder Produkten abgemeldet, die dieses Konto verwenden.',
+  },
+  'ru-RU': {
+    confirm:
+      'Выйти из {platform} в этом браузере? Все открытые вкладки этой платформы используют одни и те же файлы cookie для входа.',
+    confirmShared:
+      'Выйти из {platform} в этом браузере? Файлы cookie для входа в аккаунт {account} будут удалены. Сеансы на других сайтах и в продуктах, где вы используете этот аккаунт, тоже могут завершиться.',
+  },
+  'pt-BR': {
+    confirm:
+      'Sair de {platform} neste navegador? As abas abertas dessa plataforma compartilham os mesmos cookies de login.',
+    confirmShared:
+      'Sair de {platform} neste navegador? Os cookies de login da conta {account} serão excluídos. Sua sessão também pode ser encerrada em outros sites ou produtos que usam essa conta.',
   },
 }
 
 export function logoutMessages(locale) {
-  if (locale === 'zh-TW' || locale === 'zh-HK') return messages['zh-TW']
-  if (typeof locale === 'string' && locale.startsWith('zh')) return messages['zh-CN']
-  if (typeof locale === 'string' && locale.startsWith('ja')) return messages['ja-JP']
-  return messages['en-US']
+  return messages[normalizeLocale(locale)]
+}
+
+// English brand and Traditional Chinese name. Other brands already use the same spelling.
+const platformNames = {
+  volcengine: ['Volcengine Developer Community', '火山引擎開發者社群'],
+  alipayopen: ['Alipay Open Platform', '支付寶開放平台'],
+  baijiahao: ['Baijiahao', '百家號'],
+  tencentcloud: ['Tencent Cloud Developer Community', '騰訊雲開發者社群'],
+  sohu: ['Sohu', '搜狐號'],
+  weibo: ['Weibo Articles', '微博頭條'],
+  aliyun: ['Alibaba Cloud Developer Community', '阿里雲開發者社群'],
+  huaweicloud: ['Huawei Cloud Blog', '華為雲開發者部落格'],
+  qianfan: ['Baidu AI Cloud Qianfan', '百度雲千帆'],
+  huaweidev: ['Huawei Developers', '華為開發者文章'],
+  douban: ['Douban', '豆瓣'],
+  segmentfault: ['SegmentFault', '思否'],
+  xueqiu: ['Xueqiu', '雪球'],
+  cnblogs: ['Cnblogs', '博客園'],
+  elecfans: ['Elecfans', '電子發燒友'],
+  oschina: ['OSChina', '開源中國'],
+  douyin: ['Douyin', '抖音'],
+  wechat: ['WeChat Official Accounts', '微信公眾號'],
+  juejin: ['Juejin', '掘金'],
+  toutiao: ['Toutiao', '今日頭條'],
+  jianshu: ['Jianshu', '簡書'],
+  xiaohongshu: ['Xiaohongshu (China)', '小紅書（國內）'],
+  zhihu: ['Zhihu', '知乎'],
+  bilibili: ['Bilibili Articles', 'B站專欄'],
+  sspai: ['SSPAI', '少數派'],
+}
+
+export function logoutPlatformName(platform, locale) {
+  const language = normalizeLocale(locale)
+  const names = platformNames[platform.id]
+  if (!names || language === 'zh-CN') return platform.name
+  return names[language === 'zh-TW' ? 1 : 0]
 }
 
 const sharedAccountNames = {
@@ -84,6 +116,6 @@ export function logoutConfirmation(platform, locale) {
     (copy === messages['zh-TW'] && names?.[1]) ||
     platform.sharedLogin
   return (account ? copy.confirmShared : copy.confirm)
-    .replace('{platform}', platform.name)
+    .replace('{platform}', logoutPlatformName(platform, locale))
     .replace('{account}', account ?? '')
 }

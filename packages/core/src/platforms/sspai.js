@@ -25,9 +25,9 @@ async function fillSspaiContent(content, waitFor, setInputValue) {
   if (titleInput) {
     titleInput.focus()
     // 使用 native setter 来绕过 React/Vue 的受控组件
-    const nativeSetter =
-      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set ||
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    const proto =
+      titleInput.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value').set
     nativeSetter.call(titleInput, title)
     // 触发事件
     titleInput.dispatchEvent(
@@ -50,7 +50,8 @@ async function fillSspaiContent(content, waitFor, setInputValue) {
 
   if (editor) {
     editor.focus()
-    editor.innerHTML = contentToFill.replace(/\n/g, '<br>')
+    if (!markdown && body && editor.setHTML) editor.setHTML(body)
+    else editor.innerText = contentToFill
     editor.dispatchEvent(new Event('input', { bubbles: true }))
     console.log('[COSE] 少数派编辑器填充成功')
   } else {

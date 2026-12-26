@@ -1,32 +1,42 @@
 # Privacy Policy for COSE - 多平台文章同步
 
-**Last Updated: December 13, 2025**
+**Last Updated: December 25, 2026**
 
 ## Overview
 
-COSE (Create Once, Sync Everywhere) is a browser extension that helps users sync articles from the md.doocs.org Markdown editor to multiple publishing platforms. We are committed to protecting your privacy.
+COSE (Create Once, Sync Everywhere) syncs articles from a Markdown editor to the publishing platforms you choose. You can use the official editor or authorize a self-hosted editor.
 
 ## Data Collection
 
 COSE runs in your browser and has no COSE-operated collection server, analytics, or tracking. It communicates directly with the publishing platforms to check login status and sync articles.
 
+## Editor access
+
+COSE shares sign-in status, account names, avatars and available profile links with the editor so you can identify the account that will receive each draft. Some platform account details are cached in local extension storage to make login checks faster.
+
+COSE enables this connection by default for `https://md.doocs.org`. You can grant access to a self-hosted editor in the extension popup under **Authorize a self-hosted editor**. Each grant is stored locally and covers pages with the same scheme, host and port, including embedded editors whose ancestors all share that same origin. These pages can request account details and article sync. Select **Revoke** next to the site to stop future access. Revocation disables the editor bridge. It does not erase information the site already received or remove browser host permissions that other features, such as WordPress or Halo, may still use.
+
+When you install COSE, Firefox lists three data categories. Website content includes article text and images. Authentication information includes platform sessions and credentials. Personally identifying information includes account names and avatars.
+
 ## Data Usage
 
 - **Article Content**: Your article title, body, and formatting are read from your Markdown editor and transferred directly to the target publishing platforms within your browser.
 - **Login Status**: The extension checks platform cookies and may use existing session credentials in requests to the corresponding platform to identify the signed-in account or fill a draft. COSE does not send these credentials to a COSE-operated server.
-- **DEV.to Connection**: If you connect DEV.to, COSE saves the API key, account name, and optional editor origin in local extension storage. The key is sent only to DEV.to to verify the account and create drafts. Disconnecting removes the local connection.
+- **DEV.to Connection**: If you connect DEV.to, COSE stores the API key and account name locally for that editor origin. The key is sent only to DEV.to to verify the account and create drafts. Replacing the key or disconnecting affects only the current editor origin.
 
 ## Permissions Explained
 
-| Permission       | Purpose                                                      |
-| ---------------- | ------------------------------------------------------------ |
-| `tabGroups`      | Organize sync tabs into groups                               |
-| `activeTab`      | Temporarily access the current tab when you initiate a sync  |
-| `scripting`      | Fill article content into platform editors                   |
-| `cookies`        | Check platform login status                                  |
-| `debugger`       | Simulate paste events for WeChat editor                      |
-| `clipboardRead`  | Read formatted content (HTML) from the clipboard for syncing |
-| `clipboardWrite` | Write content to the clipboard when needed for syncing       |
+| Permission              | Purpose                                                                 |
+| ----------------------- | ----------------------------------------------------------------------- |
+| `tabGroups`             | Organize sync tabs into groups                                          |
+| `activeTab`             | Identify the editor tab when you open the extension popup               |
+| `scripting`             | Connect authorized editors and fill article drafts                      |
+| `cookies`               | Check platform login status and sign out on request                     |
+| `alarms`                | Reconnect the local MCP bridge after pairing                            |
+| `offscreen`             | Run HTML sanitization and platform session tasks in a Chromium document |
+| `declarativeNetRequest` | Load platform images and handle redirects during draft sync             |
+| `clipboardRead`         | Read formatted content (HTML) from the clipboard for syncing            |
+| `storage`               | Store editor grants, account details and connection settings            |
 
 ## Third-Party Services
 

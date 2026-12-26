@@ -6,7 +6,7 @@ const DouyinPlatform = {
   url: 'https://creator.douyin.com/',
   publishUrl:
     'https://creator.douyin.com/creator-micro/content/post/article?default-tab=5&enter_from=publish_page&media_type=article&type=new',
-  title: '抖音',
+  title: '抖音文章',
   type: 'douyin',
 }
 

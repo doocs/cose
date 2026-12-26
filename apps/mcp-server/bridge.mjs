@@ -2,7 +2,12 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { createServer } from 'node:http'
 import { WebSocket, WebSocketServer } from 'ws'
 import { mcpPlatforms, resolveMcpPlatform } from '@cose/core/mcp'
-import { MCP_BRIDGE_PORT, MCP_BRIDGE_VERSION, pairingProof } from '@cose/core/mcp-protocol'
+import {
+  MCP_BRIDGE_PORT,
+  MCP_BRIDGE_VERSION,
+  mcpBrowserName,
+  pairingProof,
+} from '@cose/core/mcp-protocol'
 
 const address = '127.0.0.1'
 const chromeStoreId = 'ilhikcdphhpjofhlnbojifbihhfmmhfk'
@@ -11,12 +16,17 @@ const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const proofPattern = /^[0-9a-f]{64}$/
 const completed = new Set(['saved', 'filled', 'review_required'])
 
-export async function startBridge(token, port = MCP_BRIDGE_PORT, extensionId = chromeStoreId) {
+export async function startBridge(token, port = MCP_BRIDGE_PORT, extensionId, extensionOrigin) {
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(token || '')) {
     throw new Error('Set COSE_MCP_TOKEN to a random base64url token (32–128 characters).')
   }
-  if (!extensionIdPattern.test(extensionId)) throw new Error('Invalid COSE_MCP_EXTENSION_ID.')
-  const origin = `chrome-extension://${extensionId}`
+  if (extensionId !== undefined && extensionOrigin !== undefined) {
+    throw new Error('Choose either COSE_MCP_EXTENSION_ID or COSE_MCP_EXTENSION_ORIGIN.')
+  }
+  const id = extensionId ?? chromeStoreId
+  if (!extensionIdPattern.test(id)) throw new Error('Invalid COSE_MCP_EXTENSION_ID.')
+  const origin = extensionOrigin ?? `chrome-extension://${id}`
+  if (!mcpBrowserName(origin)) throw new Error('Invalid COSE_MCP_EXTENSION_ORIGIN.')
   const sign = (role, clientNonce, serverNonce) =>
     createHmac('sha256', token)
       .update(pairingProof(role, origin, clientNonce, serverNonce))
@@ -128,7 +138,7 @@ export async function startBridge(token, port = MCP_BRIDGE_PORT, extensionId = c
       if (request?.status === 'saving') {
         interruptSync(
           request,
-          'Chrome disconnected during sync. Check the editor or draft list before retrying.'
+          'Browser disconnected during sync. Check the editor or draft list before retrying.'
         )
       }
     })
@@ -288,7 +298,7 @@ export async function startBridge(token, port = MCP_BRIDGE_PORT, extensionId = c
       const profile = profiles.get(browserId)
       if (profile?.socket.readyState !== WebSocket.OPEN) {
         throw new Error(
-          'That Chrome instance is disconnected. Pair it in COSE and call list_platforms again.'
+          'That browser instance is disconnected. Pair it in COSE and call list_platforms again.'
         )
       }
       if (profile.executingPlatform) {

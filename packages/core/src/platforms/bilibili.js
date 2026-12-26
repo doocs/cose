@@ -60,9 +60,13 @@ async function fillBilibiliDraftInPage(title, html) {
   }
 
   if (/<img[\s/>]/i.test(html)) {
-    const source = document.createElement('template')
-    source.innerHTML = html
-    const expected = source.content.querySelectorAll('img[src]').length
+    // Count the images without triggering a second download in the parser.
+    const fragment = html.replace(/<(?=\/template[\s/>])/gi, '&lt;')
+    const parsed = new DOMParser().parseFromString(
+      '<template>' + fragment + '</template>',
+      'text/html'
+    )
+    const expected = parsed.querySelector('template').content.querySelectorAll('img[src]').length
     const settled = await waitFor(() => {
       const current = images()
       return (

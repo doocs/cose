@@ -4,9 +4,13 @@ export async function prepareToutiaoArticle(html, markdown = '') {
   if (!/<img(?=[\s/>])|katex-(inline|block)|mjx-container|MathJax_SVG/i.test(html))
     return { html, images: [] }
 
-  // Template contents are inert. Parsing an article must not load its images or execute its scripts.
-  const template = document.createElement('template')
-  template.innerHTML = html
+  // Keep the fragment inside a detached template so parsing cannot fetch its images.
+  const fragment = html.replace(/<(?=\/template[\s/>])/gi, '&lt;')
+  const parsed = new DOMParser().parseFromString(
+    '<template>' + fragment + '</template>',
+    'text/html'
+  )
+  const template = parsed.querySelector('template')
   const article = template.content
   const selector = '.katex-inline, .katex-block, mjx-container[jax="SVG" i], .MathJax_SVG'
   const formulas = Array.from(article.querySelectorAll(selector)).filter(

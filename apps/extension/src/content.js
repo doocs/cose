@@ -1,48 +1,24 @@
-function isTopLevelOrSameOriginFrame() {
-  if (window.top === window) return true
-  try {
-    return window.top.location.origin === window.location.origin
-  } catch {
-    return false
-  }
-}
-
-async function isDoocsEditor() {
-  if (window.location.origin === 'https://md.doocs.org') return true
-
-  const app = document.getElementById('app')
-  if (!app) return false
-
-  const hasEditorLayout = () =>
-    app.querySelector('#editor') !== null && app.querySelector('#preview #output') !== null
-  if (hasEditorLayout()) return true
-
-  // A self-hosted build may still be mounting when the content script runs.
-  return new Promise(resolve => {
-    const observer = new MutationObserver(() => {
-      if (!hasEditorLayout()) return
-      clearTimeout(timeout)
-      observer.disconnect()
-      resolve(true)
-    })
-    const timeout = setTimeout(() => {
-      observer.disconnect()
-      resolve(false)
-    }, 10000)
-    observer.observe(app, { childList: true, subtree: true })
-  })
-}
-
 ;(async function () {
   'use strict'
 
-  // DSH Web 等场景会把编辑器放在同源 iframe 里；跨域 iframe 不注入发布桥。
-  if (!isTopLevelOrSameOriginFrame()) return
-
-  const isTopFrame = window.top === window
+  // An explicitly granted editor can also match a platform script or a second port.
+  if (globalThis.__coseContentInstalled) return
+  const { origin, hostname, protocol } = window.location
+  const isTopFrame = window === window.top
+  try {
+    // Check the whole chain, including an unrelated middle frame on a trusted site.
+    for (let frame = window; frame !== window.top; frame = frame.parent) {
+      if (frame.parent.location.origin !== origin) return
+    }
+  } catch {
+    return
+  }
+  globalThis.__coseContentInstalled = true
+  const onSite = domain =>
+    isTopFrame && protocol === 'https:' && (hostname === domain || hostname.endsWith('.' + domain))
 
   // 华为云开发者博客页面：自动获取并缓存用户信息
-  if (isTopFrame && window.location.hostname.includes('huaweicloud.com')) {
+  if (onSite('huaweicloud.com')) {
     console.log('[COSE] 检测到华为云页面')
 
     setTimeout(async () => {
@@ -73,9 +49,6 @@ async function isDoocsEditor() {
                 platform: 'huaweicloud',
                 userInfo,
               })
-              .then(() => {
-                console.log('[COSE] 华为云用户信息已缓存:', userInfo.username)
-              })
               .catch(e => {
                 console.log('[COSE] 缓存失败:', e.message)
               })
@@ -88,7 +61,7 @@ async function isDoocsEditor() {
   }
 
   // 华为开发者页面：自动获取并缓存用户信息
-  if (isTopFrame && window.location.hostname.includes('developer.huawei.com')) {
+  if (onSite('developer.huawei.com')) {
     console.log('[COSE] 检测到华为开发者页面')
 
     setTimeout(async () => {
@@ -167,9 +140,6 @@ async function isDoocsEditor() {
                 platform: 'huaweidev',
                 userInfo,
               })
-              .then(() => {
-                console.log('[COSE] 华为开发者用户信息已缓存:', userInfo.username)
-              })
               .catch(e => {
                 console.log('[COSE] 缓存失败:', e.message)
               })
@@ -182,7 +152,7 @@ async function isDoocsEditor() {
   }
 
   // 小红书页面：自动获取并缓存用户信息
-  if (isTopFrame && window.location.hostname.includes('xiaohongshu.com')) {
+  if (onSite('xiaohongshu.com')) {
     console.log('[COSE] 检测到小红书页面')
 
     // 通过 background script 处理缓存
@@ -216,9 +186,6 @@ async function isDoocsEditor() {
                 platform: 'xiaohongshu',
                 userInfo,
               })
-              .then(() => {
-                console.log('[COSE] 小红书用户信息已缓存:', userInfo.username)
-              })
               .catch(e => {
                 console.log('[COSE] 缓存失败:', e.message)
               })
@@ -233,7 +200,7 @@ async function isDoocsEditor() {
   }
 
   // 支付宝开放平台页面：自动获取并缓存用户信息
-  if (isTopFrame && window.location.hostname.includes('alipay.com')) {
+  if (onSite('alipay.com')) {
     const cacheAlipayUserInfo = async () => {
       try {
         const response = await fetch('https://developerportal.alipay.com/octopus/service.do', {
@@ -263,7 +230,6 @@ async function isDoocsEditor() {
               userInfo,
             })
           }
-          console.log('[COSE] 支付宝用户信息已缓存:', userInfo.username)
         }
       } catch (e) {
         console.log('[COSE] 支付宝用户信息缓存失败:', e.message)
@@ -278,22 +244,57 @@ async function isDoocsEditor() {
     }
   }
 
-  // Keep platform login detection above independent of the editor bridge.
-  if (!(await isDoocsEditor())) return
+  // A host permission can cover multiple ports. Only a grant for this exact origin
+  // activates the bridge. Invalidate in-flight checks and deliveries on revocation.
+  const accessKey = 'editor-access:' + origin
+  let channel = null
+  let revision = 0
 
-  // 注入脚本到页面主世界
-  const script = document.createElement('script')
-  script.src = chrome.runtime.getURL('bundles/inject.js')
-  script.onload = function () {
-    this.remove()
+  async function enableBridge() {
+    const attempt = ++revision
+    const access = await chrome.runtime
+      .sendMessage({ type: 'CHECK_EDITOR_ACCESS' })
+      .catch(() => null)
+    if (!access?.allowed || attempt !== revision || channel) return
+
+    channel = crypto.randomUUID()
+    window.addEventListener('message', onPageMessage)
+    chrome.runtime.onMessage.addListener(onStatus)
+    const script = document.createElement('script')
+    script.src = chrome.runtime.getURL('bundles/inject.js')
+    script.onload = script.onerror = () => script.remove()
+    ;(document.head || document.documentElement).appendChild(script)
   }
-  ;(document.head || document.documentElement).appendChild(script)
 
-  // 监听来自页面的消息
-  window.addEventListener('message', async event => {
-    if (event.source !== window) return
-    if (!event.data || event.data.source !== 'cose-page') return
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !Object.hasOwn(changes, accessKey)) return
+    const { oldValue, newValue } = changes[accessKey]
+    if (oldValue === newValue) return
+    if (newValue === true) {
+      enableBridge()
+      return
+    }
+    revision++
+    channel = null
+    window.removeEventListener('message', onPageMessage)
+    chrome.runtime.onMessage.removeListener(onStatus)
+    window.dispatchEvent(new CustomEvent('cose-access-revoked'))
+  })
 
+  async function onPageMessage(event) {
+    if (
+      channel &&
+      event.data?.type === 'cose-check-parent' &&
+      event.source &&
+      event.origin === chrome.runtime.getURL('').replace(/\/$/, '')
+    ) {
+      event.source.postMessage({ type: 'cose-editor-parent' }, event.origin)
+      return
+    }
+    if (!channel || event.source !== window || event.origin !== origin) return
+    if (event.data?.source !== 'cose-page') return
+
+    const activeChannel = channel
     const { type, requestId, payload } = event.data
 
     try {
@@ -311,14 +312,12 @@ async function isDoocsEditor() {
         case 'CHECK_PLATFORM_STATUS_PROGRESSIVE':
           result = await chrome.runtime.sendMessage({
             type: 'CHECK_PLATFORM_STATUS_PROGRESSIVE',
+            channel: activeChannel,
             platforms: payload?.platforms,
           })
           break
         case 'START_SYNC_BATCH':
           result = await chrome.runtime.sendMessage({ type: 'START_SYNC_BATCH' })
-          break
-        case 'GET_DEBUG_LOGS':
-          result = await chrome.runtime.sendMessage({ type: 'GET_DEBUG_LOGS' })
           break
         case 'GET_LOGOUT_PLATFORMS':
           result = await chrome.runtime.sendMessage({ type: 'GET_LOGOUT_PLATFORMS' })
@@ -329,6 +328,7 @@ async function isDoocsEditor() {
             platformId: payload?.platformId,
             locale: payload?.locale,
           })
+          if (channel !== activeChannel) return
           if (typeof platform?.message !== 'string') {
             result = { status: 'failed' }
             break
@@ -354,38 +354,33 @@ async function isDoocsEditor() {
           result = { error: 'Unknown type' }
       }
 
-      // 发送响应回页面
-      window.postMessage(
-        {
-          source: 'cose-extension',
-          requestId,
-          result,
-        },
-        '*'
-      )
+      if (channel === activeChannel) {
+        window.postMessage({ source: 'cose-extension', requestId, result }, origin)
+      }
     } catch (error) {
-      window.postMessage(
-        {
-          source: 'cose-extension',
-          requestId,
-          error: error.message,
-        },
-        '*'
-      )
+      if (channel === activeChannel) {
+        window.postMessage({ source: 'cose-extension', requestId, error: error.message }, origin)
+      }
     }
-  })
+  }
 
-  // 监听来自 background 的消息并转发到页面（用于渐进式状态更新）
-  chrome.runtime.onMessage.addListener(message => {
-    if (message.type === 'PLATFORM_STATUS_UPDATE' || message.type === 'PLATFORM_STATUS_COMPLETE') {
-      window.postMessage(
-        {
-          source: 'cose-extension',
-          type: message.type,
-          ...message,
-        },
-        '*'
-      )
+  function onStatus(message, sender, sendResponse) {
+    if (message.type === 'GET_EDITOR_LOCALE') {
+      if (channel && sender?.id === chrome.runtime.id) sendResponse(document.documentElement.lang)
+      return
     }
-  })
+    if (message.type === 'GET_ACTIVE_EDITOR_ORIGIN') {
+      if (channel && sender?.id === chrome.runtime.id) sendResponse(origin)
+      return
+    }
+    if (!channel || message.channel !== channel || message.editorOrigin !== origin) return
+    const { type, platformId, platform, result, completed, total } = message
+    if (type !== 'PLATFORM_STATUS_UPDATE' && type !== 'PLATFORM_STATUS_COMPLETE') return
+    window.postMessage(
+      { source: 'cose-extension', type, platformId, platform, result, completed, total },
+      origin
+    )
+  }
+
+  await enableBridge()
 })()

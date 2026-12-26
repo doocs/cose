@@ -5,19 +5,19 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket } from 'ws'
 import { startBridge } from './bridge.mjs'
-import { MCP_BRIDGE_VERSION, pairingProof } from '@cose/core/mcp-protocol'
+import { MCP_BRIDGE_VERSION, mcpBrowser, pairingProof } from '@cose/core/mcp-protocol'
 
 async function nextMessage(socket) {
   return JSON.parse((await once(socket, 'message'))[0])
 }
 
-async function bridgeFixture(t) {
+async function bridgeFixture(t, extensionOrigin) {
   const token = randomBytes(32).toString('base64url')
-  const extensionId = 'a'.repeat(32)
-  const bridge = await startBridge(token, 0, extensionId)
+  const extensionId = extensionOrigin ? undefined : 'a'.repeat(32)
+  const bridge = await startBridge(token, 0, extensionId, extensionOrigin)
   t.after(() => bridge.close())
   const url = `ws://127.0.0.1:${bridge.port}/cose`
-  const origin = `chrome-extension://${extensionId}`
+  const origin = extensionOrigin ?? `chrome-extension://${extensionId}`
 
   async function startPairing() {
     const socket = new WebSocket(url, { origin })
@@ -44,6 +44,57 @@ async function bridgeFixture(t) {
     return { socket, id }
   }
   return { bridge, url, startPairing, pair }
+}
+
+test('requires exactly one extension origin, never a website or a wildcard', async () => {
+  const token = randomBytes(32).toString('base64url')
+  const origin = `moz-extension://${randomUUID()}`
+  await assert.rejects(startBridge(token, 0, 'a'.repeat(32), origin), /Choose either/)
+  for (const invalid of [
+    '',
+    'null',
+    'moz-extension://*',
+    'safari-web-extension://*',
+    'https://md.doocs.org',
+    origin + '/path',
+    origin + '.example.org',
+  ]) {
+    await assert.rejects(
+      startBridge(token, 0, undefined, invalid),
+      /Invalid COSE_MCP_EXTENSION_ORIGIN/
+    )
+  }
+})
+
+test('exposes pairing only when the browser supplies the required extension APIs', () => {
+  const origin = `chrome-extension://${'a'.repeat(32)}`
+  const api = {
+    runtime: { getManifest: () => ({ permissions: ['alarms'] }), getURL: () => origin + '/' },
+    alarms: { onAlarm: { addListener() {} }, create() {} },
+    windows: { onRemoved: { addListener() {} }, getCurrent() {} },
+    storage: { session: { get() {}, set() {} } },
+  }
+  assert.deepEqual(mcpBrowser(api), { name: 'Chrome', origin })
+  assert.equal(mcpBrowser({ ...api, storage: {} }), null)
+  assert.equal(mcpBrowser({ ...api, alarms: undefined }), null)
+  assert.equal(mcpBrowser({ ...api, windows: undefined }), null)
+})
+
+for (const [scheme, name] of [
+  ['moz-extension', 'Firefox'],
+  ['safari-web-extension', 'Safari'],
+]) {
+  test(`only the configured ${name} installation can pair`, { timeout: 5000 }, async t => {
+    const origin = `${scheme}://${randomUUID()}`
+    const { bridge, url, pair } = await bridgeFixture(t, origin)
+    const other = new WebSocket(url, { origin: `${scheme}://${randomUUID()}` })
+    await once(other, 'error')
+    const { id } = await pair(name)
+    assert.deepEqual(
+      bridge.listPlatforms().browsers.map(b => b.id),
+      [id]
+    )
+  })
 }
 
 test(

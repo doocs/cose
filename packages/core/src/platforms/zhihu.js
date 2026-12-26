@@ -35,10 +35,20 @@ async function fillZhihuContent(title, markdown, body) {
     return false
   }
 
-  // 用源文章的渲染结果识别图片，包括 Markdown 引用式图片。
-  const source = document.createElement('template')
-  source.innerHTML = body || ''
-  const expectedImages = source.content.querySelectorAll('img[src]').length
+  function parseArticle(html) {
+    // A bare HTML document can fetch images. Keep even server-returned drafts
+    // inside an inert template and never attach the parsed nodes to the page.
+    const fragment = html.replace(/<(?=\/template[\s/>])/gi, '&lt;')
+    const parsed = new DOMParser().parseFromString(
+      '<template>' + fragment + '</template>',
+      'text/html'
+    )
+    return parsed.querySelector('template').content
+  }
+
+  const source = parseArticle(body || '')
+  const expectedImages = source.querySelectorAll('img[src]').length
+  const expectsText = Boolean(source.textContent.trim())
   const hasSourceImages =
     expectedImages > 0 || (!body && /!\[[^\]]*\](?:\(|\[)|<img\b/i.test(markdown || ''))
 
@@ -58,7 +68,7 @@ async function fillZhihuContent(title, markdown, body) {
   await sleep(500)
 
   if (!markdown?.trim()) {
-    if (source.content.textContent.trim() || hasSourceImages) {
+    if (source.textContent.trim() || hasSourceImages) {
       return { success: false, error: '缺少 Markdown 原文，无法导入知乎正文' }
     }
     return { success: true, hasImages: false }
@@ -101,6 +111,7 @@ async function fillZhihuContent(title, markdown, body) {
   const deadline = Date.now() + (hasSourceImages ? 30000 : 3000)
   let hasImages = hasSourceImages
   let savedImages = 0
+  let missingText = false
   do {
     const currentEditor = getEditor()
     const figures = currentEditor?.querySelectorAll('figure') ?? []
@@ -132,16 +143,16 @@ async function fillZhihuContent(title, markdown, body) {
         if (response.ok) {
           const draft = await response.json()
           if (typeof draft.content === 'string' && (!title || draft.title === title)) {
-            const saved = document.createElement('template')
-            saved.innerHTML = draft.content
-            savedImages = Array.from(saved.content.querySelectorAll('img[src]')).filter(image => {
+            const saved = parseArticle(draft.content)
+            savedImages = Array.from(saved.querySelectorAll('img[src]')).filter(image => {
               const url = URL.parse(image.getAttribute('src'))
               return (
                 url?.protocol === 'https:' &&
                 (url.hostname.endsWith('.zhimg.com') || url.hostname === 'pic-private.zhihu.com')
               )
             }).length
-            if (savedImages >= Math.max(1, expectedImages)) {
+            missingText = expectsText && !saved.textContent.trim()
+            if (!missingText && savedImages >= Math.max(1, expectedImages)) {
               return { success: true, hasImages: true }
             }
           }
@@ -153,6 +164,9 @@ async function fillZhihuContent(title, markdown, body) {
     await sleep(hasImages ? 1000 : 250)
   } while (Date.now() < deadline)
 
+  if (missingText && savedImages >= Math.max(1, expectedImages)) {
+    return { success: false, error: '知乎草稿已保存图片，但未检测到正文文字，请在编辑器中检查' }
+  }
   return {
     success: false,
     error: hasImages

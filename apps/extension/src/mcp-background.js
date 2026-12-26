@@ -1,7 +1,7 @@
 import {
   MCP_BRIDGE_PORT,
   MCP_BRIDGE_VERSION,
-  MCP_DEFAULT_BROWSER_NAME,
+  mcpBrowser,
   MCP_SETUP_TOKEN_KEY,
   pairingProof,
 } from '@cose/core/src/mcp-protocol.js'
@@ -12,10 +12,26 @@ const reconnectAlarm = 'coseMcpReconnect'
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
 const hexPattern = /^[0-9a-f]{64}$/
 
-export function installMcpBridge(syncArticle) {
-  if (!chrome.runtime.getManifest().permissions.includes('alarms')) return
+// Only the popup uses these keys. Keep the bridge protocol and its diagnostics unchanged.
+const closeReasons = new Map([
+  ['Pairing required', 'pairingRequired'],
+  ['COSE extension and MCP bridge versions are incompatible', 'incompatible'],
+  ['Invalid pairing challenge', 'verifyError'],
+  ['Invalid pairing proof or browser name', 'invalidPairing'],
+  ['Browser identity or name already paired', 'duplicate'],
+  ['Invalid handshake', 'verifyError'],
+  ['Invalid message', 'invalidMessage'],
+  ['Unexpected platform', 'invalidMessage'],
+  ['Invalid MCP bridge message', 'invalidMessage'],
+])
 
-  const popupUrl = chrome.runtime.getURL('popup.html')
+export function installMcpBridge(syncArticle) {
+  const api = globalThis.browser ?? chrome
+  const browser = mcpBrowser(api)
+  if (!browser) return
+  const { origin, name: defaultName } = browser
+
+  const popupUrl = api.runtime.getURL('popup.html')
   let connection
   let connecting
   let batch
@@ -25,21 +41,21 @@ export function installMcpBridge(syncArticle) {
   let updating = false
 
   async function settings() {
-    return (await chrome.storage.local.get(settingsKey))[settingsKey]
+    return (await api.storage.local.get(settingsKey))[settingsKey]
   }
 
   async function targetWindow(restoreWindow) {
-    const stored = (await chrome.storage.session.get(windowKey))[windowKey]
+    const stored = (await api.storage.session.get(windowKey))[windowKey]
     if (stored !== undefined) {
-      const window = await chrome.windows.get(stored).catch(() => null)
+      const window = await api.windows.get(stored).catch(() => null)
       return window?.type === 'normal' && !window.incognito ? window.id : undefined
     }
     if (!restoreWindow) return undefined
-    const windows = (await chrome.windows.getAll({ windowTypes: ['normal'] })).filter(
+    const windows = (await api.windows.getAll({ windowTypes: ['normal'] })).filter(
       w => !w.incognito
     )
     if (windows.length !== 1) return undefined
-    await chrome.storage.session.set({ [windowKey]: windows[0].id })
+    await api.storage.session.set({ [windowKey]: windows[0].id })
     return windows[0].id
   }
 
@@ -60,8 +76,8 @@ export function installMcpBridge(syncArticle) {
   async function openConnection(currentGeneration, restoreWindow) {
     const pairing = await settings()
     if (!pairing || currentGeneration !== generation) return
-    if (!(await chrome.alarms.get(reconnectAlarm))) {
-      await chrome.alarms.create(reconnectAlarm, { periodInMinutes: 0.5 })
+    if (!(await api.alarms.get(reconnectAlarm))) {
+      await api.alarms.create(reconnectAlarm, { periodInMinutes: 0.5 })
     }
     const windowId = await targetWindow(restoreWindow)
     if (currentGeneration !== generation || windowId === undefined) return
@@ -76,7 +92,6 @@ export function installMcpBridge(syncArticle) {
     if (currentGeneration !== generation) return
 
     const clientNonce = hex(crypto.getRandomValues(new Uint8Array(32)))
-    const origin = `chrome-extension://${chrome.runtime.id}`
     const proof = (role, serverNonce) =>
       new TextEncoder().encode(pairingProof(role, origin, clientNonce, serverNonce))
     const socket = new WebSocket(`ws://127.0.0.1:${MCP_BRIDGE_PORT}/cose`)
@@ -97,7 +112,7 @@ export function installMcpBridge(syncArticle) {
       if (connection !== state) return
       connection = undefined
       batch = undefined
-      outcome = event.reason || ''
+      outcome = event.reason ? (closeReasons.get(event.reason) ?? 'connectionError') : ''
     })
     socket.addEventListener('message', async event => {
       if (connection !== state) return
@@ -119,7 +134,7 @@ export function installMcpBridge(syncArticle) {
               ))
             ) {
               disconnect()
-              outcome = '无法验证本地 MCP 服务。请检查客户端和扩展的配对令牌。'
+              outcome = 'verifyError'
               return
             }
             const signatureBytes = await crypto.subtle.sign('HMAC', key, proof('extension', nonce))
@@ -147,7 +162,7 @@ export function installMcpBridge(syncArticle) {
 
         if (!batch || batch.id !== message.id) return
         if (message.type === 'expired') {
-          outcome = '同步已超时，请检查编辑器或草稿列表。'
+          outcome = 'timeout'
           batch = undefined
         } else if (message.type === 'execute' && !running) {
           const article = batch
@@ -159,7 +174,7 @@ export function installMcpBridge(syncArticle) {
           running = true
           let result
           try {
-            const window = await chrome.windows.get(windowId).catch(() => null)
+            const window = await api.windows.get(windowId).catch(() => null)
             if (!window || connection !== state) {
               result = { status: 'not_confirmed', message: '目标窗口已关闭或配对已断开。' }
             } else {
@@ -172,12 +187,15 @@ export function installMcpBridge(syncArticle) {
           }
           if (batch === article) {
             article.next++
-            article.outcomes.push(
-              article.platforms.length === 1
-                ? result.message
-                : `${platform.name}：${result.message || '无法确认同步结果。'}`
-            )
-            outcome = article.outcomes.join(' ')
+            const message = typeof result.message === 'string' ? result.message : ''
+            article.outcomes.push({
+              id: platform.id,
+              name: platform.name,
+              status: result.status,
+              link: result.status === 'saved' ? message.match(/https?:\/\/\S+$/)?.[0] : undefined,
+              diagnostic: result.status === 'not_confirmed' ? message : undefined,
+            })
+            outcome = article.outcomes
             if (article.next === article.platforms.length) batch = undefined
           }
           send(socket, {
@@ -206,21 +224,21 @@ export function installMcpBridge(syncArticle) {
 
   const reconnect = () =>
     connect().catch(() => {
-      outcome = '无法启动本地 MCP 连接。'
+      outcome = 'connectionError'
     })
-  chrome.runtime.onStartup.addListener(reconnect)
-  chrome.runtime.onInstalled.addListener(reconnect)
-  chrome.alarms.onAlarm.addListener(alarm => {
+  api.runtime.onStartup?.addListener(reconnect)
+  api.runtime.onInstalled?.addListener(reconnect)
+  api.alarms.onAlarm.addListener(alarm => {
     if (alarm.name === reconnectAlarm)
       connect(true).catch(() => {
-        outcome = '无法启动本地 MCP 连接。'
+        outcome = 'connectionError'
       })
   })
-  chrome.windows.onRemoved.addListener(windowId => {
+  api.windows.onRemoved.addListener(windowId => {
     if (connection?.windowId === windowId) disconnect()
   })
 
-  chrome.runtime.onMessage.addListener((request, sender, respond) => {
+  api.runtime.onMessage.addListener((request, sender, respond) => {
     if (
       typeof request?.type !== 'string' ||
       !request.type.startsWith('MCP_PAIR_') ||
@@ -232,9 +250,8 @@ export function installMcpBridge(syncArticle) {
     }
     const { windowId } = request
     async function handle() {
-      const window = await chrome.windows.get(windowId).catch(() => null)
-      if (window?.type !== 'normal' || window.incognito)
-        throw new Error('请在普通 Chrome 窗口打开 COSE。')
+      const window = await api.windows.get(windowId).catch(() => null)
+      if (window?.type !== 'normal' || window.incognito) return { error: 'normalWindow' }
       const pairing = await settings()
       if (request.type === 'MCP_PAIR_STATUS') {
         return {
@@ -250,25 +267,25 @@ export function installMcpBridge(syncArticle) {
       }
       if (request.type === 'MCP_PAIR_SAVE') {
         const requestedName = typeof request.name === 'string' ? request.name.trim() : ''
-        const name = requestedName || pairing?.name || MCP_DEFAULT_BROWSER_NAME
+        const name = requestedName || pairing?.name || defaultName
         const token = request.token || pairing?.token
         if (name.length > 60 || !/^[A-Za-z0-9_-]{32,128}$/.test(token || '')) {
-          throw new Error('请输入实例名和有效的配对令牌。')
+          return { error: 'invalidPairing' }
         }
-        if (updating) throw new Error('配对设置正在更新，请稍后重试。')
+        if (updating) return { error: 'busy' }
         updating = true
         try {
           disconnect()
           await connecting
-          await chrome.storage.local.set({
+          await api.storage.local.set({
             [settingsKey]: {
               id: pairing?.id ?? crypto.randomUUID(),
               name,
               token,
             },
           })
-          await chrome.storage.session.set({ [windowKey]: windowId })
-          await chrome.storage.session.remove(MCP_SETUP_TOKEN_KEY)
+          await api.storage.session.set({ [windowKey]: windowId })
+          await api.storage.session.remove(MCP_SETUP_TOKEN_KEY)
           outcome = ''
         } finally {
           updating = false
@@ -276,19 +293,19 @@ export function installMcpBridge(syncArticle) {
         await connect()
       } else if (request.type === 'MCP_PAIR_RETRY') {
         if (!pairing || (await targetWindow(false)) !== windowId) {
-          throw new Error('请先在此窗口保存配对设置。')
+          return { error: 'saveFirst' }
         }
         outcome = ''
         await connect()
       } else if (request.type === 'MCP_PAIR_DISABLE') {
-        if (updating) throw new Error('配对设置正在更新，请稍后重试。')
+        if (updating) return { error: 'busy' }
         updating = true
         try {
           disconnect()
           await connecting
-          await chrome.storage.local.remove(settingsKey)
-          await chrome.storage.session.remove([windowKey, MCP_SETUP_TOKEN_KEY])
-          await chrome.alarms.clear(reconnectAlarm)
+          await api.storage.local.remove(settingsKey)
+          await api.storage.session.remove([windowKey, MCP_SETUP_TOKEN_KEY])
+          await api.alarms.clear(reconnectAlarm)
           outcome = ''
         } finally {
           updating = false
@@ -296,7 +313,7 @@ export function installMcpBridge(syncArticle) {
       }
       return { ok: true }
     }
-    handle().then(respond, error => respond({ error: error.message }))
+    handle().then(respond, () => respond({ error: 'actionError' }))
     return true
   })
   reconnect()

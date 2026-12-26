@@ -125,9 +125,11 @@ async function fillWechatContent(title, htmlBody) {
       if (titleInput) {
         titleInput.focus()
       }
-      const nativeSetter =
-        Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set ||
-        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+      const proto =
+        titleInput?.tagName === 'INPUT'
+          ? window.HTMLInputElement.prototype
+          : window.HTMLTextAreaElement.prototype
+      const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
       if (titleInput && nativeSetter) {
         nativeSetter.call(titleInput, title)
       } else if (titleInput) {
@@ -220,7 +222,10 @@ async function fillWechatContent(title, htmlBody) {
       // 验证内容是否注入成功
       const wordCount = editor.textContent?.trim().length || 0
       const imageCount = editor.querySelectorAll?.('img').length || 0
-      const hasEditorContent = wordCount > 0 || imageCount > 0 || injected
+      const hasEditorContent =
+        wordCount > 0 ||
+        imageCount > 0 ||
+        Boolean(editor.querySelector?.('mp-common-profile,svg,video'))
 
       return {
         success: hasEditorContent,
@@ -396,13 +401,20 @@ async function syncWechatContent(tab, content, helpers) {
 
   // 步骤6：等待内容稳定后，点击保存为草稿按钮
   await new Promise(resolve => setTimeout(resolve, 500))
-  await chrome.scripting.executeScript({
+  const [saved] = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
     func: saveWechatDraft,
     world: 'MAIN',
   })
 
-  return { success: true, message: '已同步并保存为草稿', tabId: tab.id }
+  if (!saved?.result?.success) {
+    return {
+      success: false,
+      message: '内容已填充，未能触发保存草稿，请在编辑器中检查',
+      tabId: tab.id,
+    }
+  }
+  return { success: true, message: '已填写文章并请求保存草稿', tabId: tab.id }
 }
 
 // 导出

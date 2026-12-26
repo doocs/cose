@@ -1,11 +1,22 @@
-import { MCP_DEFAULT_BROWSER_NAME, MCP_SETUP_TOKEN_KEY } from '@cose/core/src/mcp-protocol.js'
+import { mcpBrowser, MCP_SETUP_TOKEN_KEY } from '@cose/core/src/mcp-protocol.js'
+import { logoutPlatformName } from './logout-messages.js'
+import { mcpPopupMessages } from './mcp-popup-messages.js'
 
-export async function showMcpSettings() {
+const setupGuide = 'https://github.com/doocs/cose/blob/main/apps/mcp-server/README.md'
+
+export async function showMcpSettings(locale) {
+  const messages = mcpPopupMessages[locale] ?? mcpPopupMessages['en-US']
+  const api = globalThis.browser ?? chrome
+  const browser = mcpBrowser(api)
+  if (!browser) return
+  document.getElementById('mcpOrigin').textContent = browser.origin
   const panel = document.getElementById('mcpPanel')
-  const window = await chrome.windows.getCurrent()
+  const window = await api.windows.getCurrent()
   if (!Number.isInteger(window.id) || window.incognito) return
-  panel.hidden = false
-  const send = message => chrome.runtime.sendMessage({ ...message, windowId: window.id })
+  for (const element of panel.querySelectorAll('[data-mcp]')) {
+    element.textContent = messages[element.dataset.mcp]
+  }
+  const send = message => api.runtime.sendMessage({ ...message, windowId: window.id })
   const form = document.getElementById('pair')
   const connect = document.getElementById('connect')
   const disconnect = document.getElementById('disconnect')
@@ -16,49 +27,87 @@ export async function showMcpSettings() {
   const setupStatus = document.getElementById('mcpSetupStatus')
   const name = document.getElementById('name')
   const token = document.getElementById('token')
+  const copyToken = async value => navigator.clipboard.writeText(value)
   const generate = document.getElementById('generateMcpToken')
   const tokenStatus = document.getElementById('mcpTokenStatus')
   const status = document.getElementById('status')
+  const diagnostics = document.getElementById('mcpDiagnostics')
+  const details = document.getElementById('mcpDiagnosticText')
+  setupText.setAttribute('aria-label', messages.setupLabel)
+  setupText.value = [messages.setupPrompt, setupGuide].join('\n')
+  showSetupPrompt(false)
+  panel.hidden = false
   let initialized = false
   let busy = false
   let actionError
 
+  function formatOutcome(outcome) {
+    const results = []
+    const errors = []
+    if (Array.isArray(outcome)) {
+      for (const { id, name, status, link, diagnostic } of outcome) {
+        const platform = logoutPlatformName({ id, name }, locale)
+        results.push(
+          [platform, messages[status] ?? messages.not_confirmed, link].filter(Boolean).join(' · ')
+        )
+        if (diagnostic) errors.push([platform, diagnostic].join(' · '))
+      }
+    } else if (outcome) {
+      results.push(messages[outcome] ?? messages.connectionError)
+    }
+    const text = errors.join(' ')
+    if (details.textContent !== text) {
+      diagnostics.open = false
+      details.textContent = text
+    }
+    diagnostics.hidden = !text
+    return results.join(' ')
+  }
+
   async function refresh() {
     if (busy) return
     const state = await send({ type: 'MCP_PAIR_STATUS' })
-    if (!state || busy) return
+    if (busy) return
+    if (!state || state.error) {
+      diagnostics.hidden = true
+      status.textContent = messages[state?.error] ?? messages.readError
+      status.hidden = false
+      return
+    }
     if (!initialized) {
-      name.value = state.name ?? MCP_DEFAULT_BROWSER_NAME
+      name.value = state.name ?? browser.name
       initialized = true
       connect.disabled = false
-      const stored = await chrome.storage.session.get(MCP_SETUP_TOKEN_KEY)
+      const stored = await api.storage.session.get(MCP_SETUP_TOKEN_KEY)
       if (!token.value && stored[MCP_SETUP_TOKEN_KEY]) {
         token.value = stored[MCP_SETUP_TOKEN_KEY]
-        tokenStatus.textContent = '已填入刚生成的令牌。配对时请使用客户端里的同一份令牌。'
+        tokenStatus.textContent = messages.tokenStaged
       }
     }
     token.required = !state.enabled
-    token.placeholder = state.enabled ? '留空继续使用已保存的令牌' : ''
-    connect.textContent = state.enabled ? '保存并使用此窗口' : '启用并配对'
+    token.placeholder = state.enabled ? messages.reuseToken : ''
+    connect.textContent = state.enabled ? messages.save : messages.enable
     disconnect.hidden = !state.enabled
     retry.hidden = !state.enabled || state.connected || !state.isTargetWindow
     const connectionStatus = state.connected
-      ? state.isTargetWindow
-        ? `已连接 · ${state.name}`
-        : `已连接 · ${state.name}（另一个窗口）`
+      ? (state.isTargetWindow ? messages.connected : messages.connectedOther).replace(
+          '{name}',
+          () => state.name
+        )
       : !state.enabled
         ? ''
         : !state.isTargetWindow
-          ? '设置已保存。请在目标窗口点击「保存并使用此窗口」。'
+          ? messages.chooseWindow
           : state.connecting
-            ? '设置已保存，正在连接本地 MCP。'
-            : '等待桌面 MCP 服务。启动已配置 COSE 的客户端后会自动连接。'
-    status.textContent =
+            ? messages.connecting
+            : messages.waiting
+    const nextStatus =
       actionError ||
-      [connectionStatus, state.running ? '正在同步文章。' : '', state.outcome]
+      [connectionStatus, state.running ? messages.running : '', formatOutcome(state.outcome)]
         .filter(Boolean)
         .join(' ')
-    status.hidden = !status.textContent
+    if (status.textContent !== nextStatus) status.textContent = nextStatus
+    status.hidden = !nextStatus
   }
 
   async function update(request) {
@@ -72,9 +121,9 @@ export async function showMcpSettings() {
     let error
     try {
       const result = await send(request)
-      error = result?.error
+      if (!result?.ok) error = messages[result?.error] ?? messages.actionError
     } catch {
-      error = '无法连接 COSE 扩展后台。'
+      error = messages.actionError
     } finally {
       busy = false
       connect.disabled = false
@@ -84,6 +133,7 @@ export async function showMcpSettings() {
     }
     if (error) {
       actionError = error
+      diagnostics.hidden = true
       status.hidden = false
       status.textContent = error
       return false
@@ -95,7 +145,7 @@ export async function showMcpSettings() {
   function showSetupPrompt(visible) {
     setupText.hidden = !visible
     toggleSetup.setAttribute('aria-expanded', String(visible))
-    toggleSetup.textContent = visible ? '收起指令' : '查看指令'
+    toggleSetup.textContent = visible ? messages.hideSetup : messages.showSetup
   }
 
   toggleSetup.addEventListener('click', () => showSetupPrompt(setupText.hidden))
@@ -103,36 +153,39 @@ export async function showMcpSettings() {
     setupStatus.hidden = false
     try {
       await navigator.clipboard.writeText(setupText.value.trim())
-      setupStatus.textContent = '配置指令已复制，请粘贴给你的 AI agent。'
+      setupStatus.textContent = messages.setupCopied
     } catch {
       showSetupPrompt(true)
       setupText.focus()
       setupText.select()
-      setupStatus.textContent = '已选中配置指令，可以直接复制。'
+      setupStatus.textContent = messages.setupSelected
     }
   })
   retry.addEventListener('click', () => update({ type: 'MCP_PAIR_RETRY' }))
 
+  token.addEventListener('invalid', () => token.setCustomValidity(messages.invalidPairing))
+  token.addEventListener('input', () => token.setCustomValidity(''))
   generate.addEventListener('click', async () => {
+    token.setCustomValidity('')
     const pairingToken = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte =>
       byte.toString(16).padStart(2, '0')
     ).join('')
     token.type = 'password'
     token.value = pairingToken
     const [copied, staged] = await Promise.allSettled([
-      navigator.clipboard.writeText(pairingToken),
-      chrome.storage.session.set({ [MCP_SETUP_TOKEN_KEY]: pairingToken }),
+      copyToken(pairingToken),
+      api.storage.session.set({ [MCP_SETUP_TOKEN_KEY]: pairingToken }),
     ])
     if (token.value !== pairingToken) return
     if (copied.status === 'fulfilled') {
-      tokenStatus.textContent = '新令牌已复制，请粘贴到 MCP 客户端配置。'
+      tokenStatus.textContent = messages.tokenCopied
     } else {
       token.type = 'text'
       token.focus()
       token.select()
-      tokenStatus.textContent = '新令牌已填入，请手动复制到 MCP 客户端配置。'
+      tokenStatus.textContent = messages.tokenManual
     }
-    if (staged.status === 'rejected') tokenStatus.textContent += ' 关闭弹窗前请先复制。'
+    if (staged.status === 'rejected') tokenStatus.textContent += ' ' + messages.copyBeforeClosing
   })
 
   form.addEventListener('submit', async event => {
@@ -146,13 +199,13 @@ export async function showMcpSettings() {
     if (saved && token.value === pairingToken) {
       token.value = ''
       token.type = 'password'
-      tokenStatus.textContent = '需要更新令牌时，请同步更新 MCP 客户端配置。'
+      tokenStatus.textContent = messages.tokenUpdate
     }
   })
 
   disconnect.addEventListener('click', async () => {
     if (await update({ type: 'MCP_PAIR_DISABLE' })) {
-      name.value = MCP_DEFAULT_BROWSER_NAME
+      name.value = browser.name
       token.value = ''
       token.type = 'password'
       tokenStatus.textContent = ''
@@ -161,7 +214,8 @@ export async function showMcpSettings() {
   const refreshPage = () =>
     refresh().catch(() => {
       status.hidden = false
-      status.textContent = '无法读取 COSE 的 MCP 状态。'
+      diagnostics.hidden = true
+      status.textContent = messages.readError
     })
   refreshPage()
   setInterval(refreshPage, 1000)

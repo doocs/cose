@@ -23,15 +23,18 @@ function createSourcePage(t) {
   ])
   let onMessage
   const window = {
-    addEventListener(_type, listener) {
-      onMessage = listener
+    location: { origin: 'https://md.doocs.org' },
+    addEventListener(type, listener) {
+      if (type === 'message') onMessage = listener
     },
     dispatchEvent() {},
-    postMessage({ type, requestId, payload }) {
+    postMessage({ type, requestId, payload }, targetOrigin) {
+      assert.equal(targetOrigin, window.location.origin)
       if (type === 'SYNC_TO_PLATFORM') posts.set(payload.platformId, payload.content)
       queueMicrotask(() =>
         onMessage({
           source: window,
+          origin: window.location.origin,
           data: { source: 'cose-extension', requestId, result: { success: true } },
         })
       )
@@ -126,19 +129,6 @@ function createPublishPage(
     '.extension-suffix .save-tip': tip,
   }
   const document = {
-    createElement(tag) {
-      assert.equal(tag, 'template')
-      const template = {
-        innerHTML: '',
-        content: {
-          querySelectorAll(selector) {
-            assert.equal(selector, 'img[src]')
-            return template.innerHTML === illustratedBody ? [{}, {}] : []
-          },
-        },
-      }
-      return template
-    },
     querySelector: selector => elements[selector] ?? null,
     querySelectorAll: selector =>
       selector === '.publish-footer .footer-right button' ? [publish, draft] : [],
@@ -153,6 +143,24 @@ function createPublishPage(
   }
   const page = vm.createContext({
     document,
+    DOMParser: class {
+      parseFromString(html, type) {
+        assert.equal(type, 'text/html')
+        assert.equal(html, '<template>' + illustratedBody + '</template>')
+        const content = {
+          querySelectorAll(selector) {
+            assert.equal(selector, 'img[src]')
+            return [{}, {}]
+          },
+        }
+        return {
+          querySelector(selector) {
+            assert.equal(selector, 'template')
+            return { content }
+          },
+        }
+      }
+    },
     window: {},
     Event,
     ClipboardEvent: class extends Event {
