@@ -17,6 +17,8 @@ _**C**reate **O**nce **S**ync **E**verywhere_
 
 > 本插件在浏览器中运行，不向 COSE 服务发送用户信息。**如需添加更多平台或改善同步准确度，欢迎提 [Issue](https://github.com/doocs/cose/issues) 或 [PR](https://github.com/doocs/cose/pulls)**。
 
+[开发指南](DEVELOPER.md) · [接入新平台](docs/adding-a-platform.md) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [更新日志](https://github.com/doocs/cose/releases)
+
 ## Firefox release build (Mozilla reviewers)
 
 From the root of the extracted source archive, use [Node.js 22.23.5](https://nodejs.org/en/download)

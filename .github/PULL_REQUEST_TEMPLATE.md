@@ -5,10 +5,8 @@
 
 ## Related Issue / 关联 Issue
 
-<!-- Link to the related issue(s) -->
-<!-- 链接到相关的 issue -->
-
-Closes #
+<!-- Use Refs #123 for related work or Closes #123 for a complete fix. Remove this section if unrelated. -->
+<!-- 仅关联用 Refs #123，完整解决用 Closes #123。无关联时删除本节。 -->
 
 ## Type of Change / 更改类型
 
@@ -47,6 +45,8 @@ Closes #
 
 <!-- Describe the testing you performed -->
 <!-- 描述您执行的测试 -->
+<!-- For platform changes, link the MD PR if applicable. Report login, fill, save mode and draft reopening. Redact private data. -->
+<!-- 涉及平台适配时，附上相关 MD PR，记录登录、填充、保存方式和从草稿箱重开的结果。请先对日志和截图脱敏。 -->
 
 ### Testing Checklist / 测试清单
 
