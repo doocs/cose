@@ -6,7 +6,7 @@
 
 _**C**reate **O**nce **S**ync **E**verywhere_
 
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Chrome Web Store](https://img.shields.io/badge/Install-Chrome%20Web%20Store-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/ilhikcdphhpjofhlnbojifbihhfmmhfk)
 [![YouTube](https://img.shields.io/badge/Video-YouTube-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=KTskiA8Xaj4)
 [![Bilibili](https://img.shields.io/badge/Video-Bilibili-00A1D6?logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV1ZxqnB1E2C/)
@@ -15,61 +15,34 @@ _**C**reate **O**nce **S**ync **E**verywhere_
 
 配合 [doocs/md](https://github.com/doocs/md) Markdown 编辑器使用的浏览器扩展，支持一键将文章同步到多个内容平台。
 
-> 本插件在浏览器中运行，不向 COSE 服务发送用户信息。**如需添加更多平台或改善同步准确度，欢迎提 [Issue](https://github.com/doocs/cose/issues) 或 [PR](https://github.com/doocs/cose/pulls)**。
+[安装扩展](#安装扩展) · [快速开始](#快速开始) · [支持的平台](#已支持的平台) · [参与开发](#开发与贡献) · [更新日志](https://github.com/doocs/cose/releases) · [Mozilla reviewers](#firefox-release-build-mozilla-reviewers)
 
-## Firefox release build (Mozilla reviewers)
+## 核心特性
 
-From the root of the extracted source archive, use [Node.js 22.23.5](https://nodejs.org/en/download)
-and the pnpm version pinned in `package.json` (install it with
-`npm install --global pnpm@10.34.10`). The release CI runs on Ubuntu Linux.
+- 在 MD 里编辑一次文章，选择多个平台同步。
+- 在发布面板查看各平台的登录状态，核对将接收草稿的账号。
+- 浏览器支持时，将本次同步打开的标签页归入一组。
+- 同步到微信公众号时保留渲染样式并自动保存为草稿。
 
-```sh
-pnpm install --frozen-lockfile
-pnpm run build:firefox:release
-```
+## 安装扩展
 
-The unpacked Firefox submission is in `apps/extension/dist/`. Its manifest declares
-`background.scripts` and the Gecko ID `cose@doocs.org`. The default build targets Chromium.
+| 浏览器                    | 安装方式                                                                                                                                                                                                  |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chrome                    | [Chrome Web Store](https://chromewebstore.google.com/detail/ilhikcdphhpjofhlnbojifbihhfmmhfk)                                                                                                             |
+| Edge                      | [Microsoft Edge 加载项](https://microsoftedge.microsoft.com/addons/detail/lgjcbaepfacbaelnojpbfehnifdhajfh)                                                                                               |
+| Firefox 桌面版 140 及以上 | 在 [Releases](https://github.com/doocs/cose/releases) 下载 Mozilla 已签名的 `cose-<版本>-firefox.xpi`。在 `about:addons` 的齿轮菜单中选择「从文件安装附加组件」。若新版仍在审核，可选上一版已签名的 XPI。 |
+| Safari（开发者）          | [Releases](https://github.com/doocs/cose/releases) 中的 `cose-<版本>-safari-web.zip` 仅含 Web 扩展资源，需在 macOS 上用 Xcode [构建并签名宿主应用](docs/development.md)。                                 |
 
-### Security checks for reviewers
+Chrome 和 Edge 也可以从 [Releases](https://github.com/doocs/cose/releases) 下载 `cose-<版本>-chromium.zip`。解压后，在扩展管理页开启开发者模式，选择「加载已解压的扩展程序」，选中包含 `manifest.json` 的目录。同一浏览器配置中只启用一份 COSE。
 
-- The editor bridge checks the sender, the top-level origin and same-origin ancestors in
-  `apps/extension/src/content.js`, `editor-trust.js` and `background.js`. Only
-  `https://md.doocs.org` is trusted by default. To test a self-hosted editor,
-  open the popup on that site, choose **Authorize a self-hosted editor**, then
-  **Allow this site**. **Revoke** also stops access in an already open editor.
-- `prepareArticle` checks HTML from the editor, clipboard and MCP before
-  dispatch. `apps/extension/src/article-html.js` uses the pinned DOMPurify
-  dependency. Its own detached parsing fallback appears in the separate
-  `bundles/chunks/dompurify.js` file. Firefox and Safari sanitize in the background
-  document and Chromium uses an offscreen document.
-- The editor receives login status, account names, avatars and profile links
-  to display publishing accounts. See [PRIVACY.md](PRIVACY.md) and the
-  Firefox manifest's `data_collection_permissions` declaration.
+## 快速开始
 
-## 三端构建校验
+1. 打开 [MD 官方编辑器](https://md.doocs.org) 或已授权的自托管编辑器，写好文章。
+2. 点击顶部的「发布」，在平台列表登录或连接账号。首次登录后回到编辑器，核对账号信息。
+3. 勾选目标平台，点击「确定」开始同步。首次使用建议先选一个平台，用测试文章验证。
+4. 检查目标平台的标题、正文和图片。部分平台只填充编辑器，需要手动保存草稿。正式发布前请在目标平台核对内容。
 
-CI 从同一份源码生成 Chromium、Firefox 和 Safari Web Extension，检查版本号、界面文件、内容脚本和站点权限。Chromium 使用 Service Worker 和离屏文档，Firefox 和 Safari 使用后台页面。CI 产物 `cose-extensions` 中的 `cose-<版本>-safari-web.zip` 供 Xcode 转换使用，安装到 Safari 仍需构建并签名原生应用。生成的 Xcode 工程会保留 Safari 专用资源，后续构建其他浏览器不会覆盖它们。
-
-Safari 不声明标签分组和剪贴板读取权限。浏览器不支持分组时，同步页面在普通标签页打开。无法读取剪贴板格式时，扩展使用编辑器提供的文章 HTML。
-
-## 发布与 Firefox 签名
-
-[GitHub Releases](https://github.com/doocs/cose/releases) 中每个版本共用一个发布页。Chrome 和 Edge 共用 Chromium ZIP。Safari Web ZIP 供开发者使用。Firefox 只提供 Mozilla 签名的 XPI。
-
-发版时，CI 会在安装说明的 HTML 注释中记录发布提交和已测 Firefox 包的文件摘要。请保留这段注释。这样即使 Actions 的临时产物过期，仍能逐个版本核对签名包内容。校验会忽略 ZIP 时间、排列顺序和 Mozilla 添加的 `META-INF/` 签名文件。
-
-CI 每 6 小时检查一次等待签名的正式版本。也可以在 **Actions → CI → Run workflow** 选择 `main`，仅填写 `firefox_check_tag`（例如 `v1.3.20`）。检查模式会跳过构建和所有商店提交。签名通过校验后，CI 将 XPI 追加到原发布页并更新下载说明。在非主分支手动检查时，验证通过的 XPI 只保存在本次 Actions 产物中。
-
-## 使用方法
-
-> 点击观看视频：[![Bilibili](https://img.shields.io/badge/Video-Bilibili-00A1D6?logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV1ZxqnB1E2C/) [![YouTube](https://img.shields.io/badge/Video-YouTube-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=KTskiA8Xaj4)
-
-1. 先点击安装扩展 [![Chrome Web Store](https://img.shields.io/badge/Install-Chrome%20Web%20Store-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/ilhikcdphhpjofhlnbojifbihhfmmhfk) 然后打开 [md.doocs.org](https://md.doocs.org) 或已授权的自托管编辑器
-2. 编辑 Markdown 内容
-3. 点击顶部的 **发布** 按钮
-4. 在弹出的对话框中选择要同步的平台
-5. 点击 **确定** 开始同步
+[观看 Bilibili 演示](https://www.bilibili.com/video/BV1ZxqnB1E2C/) · [观看 YouTube 演示](https://www.youtube.com/watch?v=KTskiA8Xaj4)
 
 ### 授权自托管编辑器
 
@@ -79,24 +52,17 @@ COSE 默认允许官方编辑器 `https://md.doocs.org` 连接。使用自托管
 
 使用 DEV.to 时，每个编辑器需单独连接账号。更换密钥或断开连接只影响当前编辑器。升级前保存的密钥仍归原先绑定的自托管编辑器使用，未绑定的密钥归官方编辑器。使用 Substack 时，请为当前编辑器单独选择并连接出版物。
 
-## 特性
-
-- 编辑一次，同步到多个平台
-- 自动检测各平台登录状态
-- 同步的标签页自动归入分组，便于管理
-- 微信公众号同步时完整保留渲染样式并自动保存为草稿
-
 ## MCP 同步
 
 > 用 AI 把文章同步到已登录的平台。[详细安装与使用说明](apps/mcp-server/README.md)
 
 点击 COSE 图标 → 展开「AI 同步（MCP）」→ 复制配置指令 → 粘贴给支持 MCP 的 AI，让它帮你安装和配对。
 
-告诉 AI「用 COSE，把这篇文章同步到xxx等平台」。
+例如，告诉 AI「用 COSE 把这篇文章同步到知乎，创建草稿后告诉我结果」。
 
 ## 已支持的平台
 
-> 更多想要添加的平台欢迎提 [Issue](https://github.com/doocs/cose/issues) ！
+> 没有你使用的平台？[申请支持新平台](https://github.com/doocs/cose/issues/new?template=03-platform-request.yml) 或参考[接入指南](docs/adding-a-platform.md)提交适配。
 >
 > <details>
 > <summary>已支持平台速查表(点击展开)</summary>
@@ -107,12 +73,12 @@ COSE 默认允许官方编辑器 `https://md.doocs.org` 连接。使用自托管
 > |  B   | B站专栏、百度云千帆、百家号、博客园                                |
 > |  C   | CSDN                                                               |
 > |  D   | DEV.to、豆瓣、电子发烧友、抖音文章                                 |
-> |  H   | 华为开发者文章、华为云博客、火山引擎社区                           |
+> |  H   | Halo、华为开发者文章、华为云博客、火山引擎社区                     |
 > |  I   | InfoQ                                                              |
 > |  J   | 简书、掘金、今日头条                                               |
 > |  K   | 开源中国                                                           |
 > |  M   | Medium、ModelScope 魔搭社区                                        |
-> |  S   | 少数派、搜狐号、思否                                               |
+> |  S   | Substack、少数派、搜狐号、思否                                     |
 > |  T   | 腾讯云                                                             |
 > |  W   | WordPress、网易号、微博文章、微信公众号                            |
 > |  X   | 小红书（国内）、小红书（海外）、雪球、X(Formerly Twitter) Articles |
@@ -157,6 +123,8 @@ COSE 默认允许官方编辑器 `https://md.doocs.org` 连接。使用自托管
 <img src="https://favicon.im/blog.51cto.com?larger=true" alt="51CTO" width="60" />
 </p>
 
+也支持在发布面板连接自托管的 Halo 站点或选择 Substack 出版物。
+
 ### 云平台及其开发者社区
 
 <br/>
@@ -180,3 +148,42 @@ COSE 默认允许官方编辑器 `https://md.doocs.org` 连接。使用自托管
   <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png/light/volcengine-text.png" alt="火山引擎" width="90" />
   <img src="https://www.elecfans.com/static/main/img/elecfans-logo.jpg" alt="电子发烧友" width="35" />
 </p>
+
+## 常见问题
+
+**发布面板提示未安装扩展，怎么办？**
+
+确认 COSE 在当前浏览器配置中已启用。安装或更新后刷新编辑器。如果使用自托管地址，请检查[站点授权](#授权自托管编辑器)，包括协议和端口。
+
+**如何切换平台账号？**
+
+支持 `Log out` 的平台可在账号旁点击退出并确认，再登录新账号。共用登录凭证的页面也可能退出。其他平台可在官网切换账号后回到 MD 刷新。密钥连接按相应平台的连接面板操作。
+
+**同步后为什么找不到草稿？**
+
+先检查任务结果和打开的编辑页。只完成填充的平台还需手动保存。支持自动保存的平台请等待图片上传及保存完成，再用同一账号打开草稿箱。
+
+## 开发与贡献
+
+- [开发者指南](DEVELOPER.md) · [项目架构](docs/architecture.md) · [本地开发与 MD 联调](docs/development.md)
+- [新增发布平台](docs/adding-a-platform.md) · [测试与验收](docs/testing.md) · [贡献指南](CONTRIBUTING.md)
+- [反馈问题](https://github.com/doocs/cose/issues/new/choose) · [发布与 Firefox 签名](docs/release.md) · [更新日志](https://github.com/doocs/cose/releases)
+
+### Firefox release build (Mozilla reviewers)
+
+From the root of the extracted source archive on Ubuntu Linux, use Node.js 22.23.5 and pnpm 10.34.10.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run build:firefox:release
+```
+
+The unpacked extension is in `apps/extension/dist/`. See [build details and security checks](docs/release.md#firefox-release-build-mozilla-reviewers).
+
+## 隐私与安全
+
+COSE 在浏览器中与目标平台通信。已授权的编辑器可以读取登录状态、账号昵称、头像和可用的个人主页链接。详见[隐私政策](PRIVACY.md)。涉及安全漏洞时请按[安全报告流程](SECURITY.md)联系维护者，避免公开账号凭证或未发布的文章。
+
+## 许可证
+
+[Apache License 2.0](LICENSE)
