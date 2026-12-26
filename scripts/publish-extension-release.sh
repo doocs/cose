@@ -3,7 +3,9 @@ set -euo pipefail
 
 phase=$1
 tag=$RELEASE_TAG
+[[ "$phase" == chromium || "$phase" == firefox ]]
 chromium="packages/cose-${tag#v}-chromium.zip"
+safari="packages/cose-${tag#v}-safari-web.zip"
 firefox="packages/cose-${tag#v}-firefox.xpi"
 tag_ref="refs/tags/$tag"
 refs=$(git ls-remote "$GITHUB_SERVER_URL/$GH_REPO.git" "$tag_ref" "$tag_ref^{}")
@@ -43,11 +45,16 @@ upload_asset() {
 
 if [[ "$phase" == chromium ]]; then
   upload_asset "$chromium"
+  # Manual recovery of pre-Safari releases has no Safari artifact.
+  if [[ "${LEGACY:-}" != true ]]; then
+    upload_asset "$safari"
+  fi
   if jq -e '.isDraft or .isPrerelease' <<< "$release" > /dev/null; then
     release_id=$(gh release view "$tag" --json databaseId --jq '.databaseId')
     gh api --method PATCH "repos/$GH_REPO/releases/$release_id" \
       -F draft=false -F prerelease=false -f make_latest=legacy --silent
   fi
+  node scripts/release-assets.mjs notes "packages/cose-${tag#v}-firefox.zip"
   if ! has_asset "${firefox##*/}"; then
     echo "firefox_pending=true" >> "$GITHUB_OUTPUT"
   fi
@@ -56,4 +63,5 @@ else
   jq -e '(.isDraft or .isPrerelease) | not' <<< "$release" > /dev/null
   has_asset "${chromium##*/}"
   upload_asset "$firefox"
+  node scripts/release-assets.mjs notes
 fi
