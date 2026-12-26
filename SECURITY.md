@@ -4,9 +4,9 @@
 
 ## 如何联系
 
-请通过 [Doocs 组织主页](https://github.com/doocs) 公布的联系邮箱 [admin@doocs.org](mailto:admin@doocs.org) 请求与 COSE 维护者私下沟通。邮件主题建议使用 `[Security] doocs/cose`。首封邮件仅需提供不含敏感信息的影响概述和回信方式，待维护者确认接收渠道后再提供复现材料。
+请发邮件至 [Doocs](https://github.com/doocs) 的公开联系邮箱 [admin@doocs.org](mailto:admin@doocs.org)，注明 `doocs/cose`，简述影响并询问如何私下提交复现材料。首封邮件请勿附上漏洞细节或凭证。
 
-若问题同时涉及 MD 编辑器，请在报告中注明，也可参考 [MD 安全说明](https://github.com/doocs/md/blob/main/SECURITY.md)。
+若同时涉及 MD 编辑器，请参阅 [MD 安全说明](https://github.com/doocs/md/blob/main/SECURITY.md)。
 
 ## 准备报告
 
