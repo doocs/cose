@@ -6,10 +6,16 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '23 */6 * * *'
   workflow_dispatch:
     inputs:
+      firefox_check_tag:
+        description: Check an existing tag (e.g. v1.3.20) for a signed XPI only. This overrides all release and store inputs.
+        type: string
+        required: false
       release_commit:
-        description: Full commit SHA from main to publish or resume after Mozilla approval
+        description: Full commit SHA from main to publish or resume
         type: string
         required: false
       chrome_store_action:
@@ -34,10 +40,12 @@ concurrency:
 
 jobs:
   build-and-test:
+    if: github.event_name != 'schedule' && inputs.firefox_check_tag == ''
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.version.outputs.release_tag }}
       release_sha: ${{ steps.version.outputs.release_sha }}
+      legacy: ${{ steps.build-firefox.outputs.legacy }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -199,13 +207,14 @@ jobs:
           name: cose-extensions
           path: packages
 
-      - name: Publish the Chromium ZIP
+      - name: Publish Chromium and Safari ZIPs and installation notes
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.build-and-test.outputs.release_tag }}
           RELEASE_SHA: ${{ needs.build-and-test.outputs.release_sha }}
+          LEGACY: ${{ needs.build-and-test.outputs.legacy }}
         run: bash scripts/publish-extension-release.sh chromium
 
   submit-chrome-web-store:
@@ -386,8 +395,8 @@ jobs:
             node scripts/download-firefox-xpi.mjs "$version" "$signed" || status=$?
           fi
           if [[ "$status" == 3 || "$status" == 4 ]]; then
-            echo "::notice::Chromium is published. Re-run all jobs after Mozilla approves Firefox."
-            echo "Firefox $version is awaiting AMO approval. Re-run all jobs after Mozilla signs it to add the XPI to the existing release." >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::Chromium is published. The scheduled check will retrieve the signed Firefox package."
+            echo "Firefox $version is awaiting AMO approval. The scheduled check will add the signed XPI to the existing release." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           [[ "$status" == 0 ]] || exit "$status"
@@ -434,4 +443,85 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.build-and-test.outputs.release_tag }}
           RELEASE_SHA: ${{ needs.build-and-test.outputs.release_sha }}
+        run: bash scripts/publish-extension-release.sh firefox
+
+  pending-firefox:
+    if: >-
+      github.repository == 'doocs/cose' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.firefox_check_tag != ''))
+    runs-on: ubuntu-latest
+    outputs:
+      releases: ${{ steps.list.outputs.releases }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Find existing releases awaiting an XPI
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.firefox_check_tag }}
+        run: |
+          releases=$(node scripts/release-assets.mjs pending)
+          echo "releases=$releases" >> "$GITHUB_OUTPUT"
+          echo "Found $(jq length <<< "$releases") pending Firefox release(s)." >> "$GITHUB_STEP_SUMMARY"
+
+  check-firefox:
+    needs: pending-firefox
+    if: needs.pending-firefox.outputs.releases != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.pending-firefox.outputs.releases) }}
+    concurrency:
+      group: release-${{ matrix.release.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RELEASE_TAG: ${{ matrix.release.tag }}
+      RELEASE_SHA: ${{ matrix.release.sha }}
+      FIREFOX_DIGEST: ${{ matrix.release.digest }}
+    steps:
+      # Only run the workflow's own scripts. Never execute code from a release tag.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download the signed XPI without submitting to Mozilla
+        id: check
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          file="packages/cose-$version-firefox.xpi"
+          status=0
+          node scripts/download-firefox-xpi.mjs "$version" "$file" || status=$?
+          case "$status" in
+            0) node scripts/release-assets.mjs verify "$file" ;;
+            3) echo "::warning::AMO has no accessible version $version. Nothing was submitted."; exit 0 ;;
+            4) echo "::notice::Firefox $version is awaiting AMO approval."; exit 0 ;;
+            *) exit "$status" ;;
+          esac
+          echo "Verified the Mozilla-signed Firefox $version package."
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save verified XPI for non-main manual checks
+        if: steps.check.outputs.ready == 'true' && github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: firefox-${{ matrix.release.tag }}
+          path: packages/*.xpi
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Attach the verified XPI to the existing release
+        if: steps.check.outputs.ready == 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: bash scripts/publish-extension-release.sh firefox

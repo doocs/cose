@@ -53,6 +53,14 @@ CI 从同一份源码生成 Chromium、Firefox 和 Safari Web Extension，检查
 
 Safari 不声明标签分组和剪贴板读取权限。浏览器不支持分组时，同步页面在普通标签页打开。无法读取剪贴板格式时，扩展使用编辑器提供的文章 HTML。
 
+## 发布与 Firefox 签名
+
+[GitHub Releases](https://github.com/doocs/cose/releases) 中每个版本共用一个发布页。Chrome 和 Edge 共用 Chromium ZIP。Safari Web ZIP 供开发者使用。Firefox 只提供 Mozilla 签名的 XPI。
+
+发版时，CI 会在安装说明的 HTML 注释中记录发布提交和已测 Firefox 包的文件摘要。请保留这段注释。这样即使 Actions 的临时产物过期，仍能逐个版本核对签名包内容。校验会忽略 ZIP 时间、排列顺序和 Mozilla 添加的 `META-INF/` 签名文件。
+
+CI 每 6 小时检查一次等待签名的正式版本。也可以在 **Actions → CI → Run workflow** 选择 `main`，仅填写 `firefox_check_tag`（例如 `v1.3.20`）。检查模式会跳过构建和所有商店提交。签名通过校验后，CI 将 XPI 追加到原发布页并更新下载说明。在非主分支手动检查时，验证通过的 XPI 只保存在本次 Actions 产物中。
+
 ## 使用方法
 
 > 点击观看视频：[![Bilibili](https://img.shields.io/badge/Video-Bilibili-00A1D6?logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV1ZxqnB1E2C/) [![YouTube](https://img.shields.io/badge/Video-YouTube-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=KTskiA8Xaj4)
