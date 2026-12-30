@@ -13,6 +13,6 @@
   },
   "dependencies": {
     "@cose/detection": "workspace:*",
-    "marked": "^18.4.4"
+    "marked": "^18.4.5"
   }
 }

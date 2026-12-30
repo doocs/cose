@@ -5,7 +5,8 @@
   "type": "module",
   "exports": "./index.js",
   "dependencies": {
-    "domhandler": "5.0.3",
+    "domelementtype": "3.0.0",
+    "domhandler": "6.0.1",
     "domutils-v4": "npm:domutils@4.1.2"
   }
 }
